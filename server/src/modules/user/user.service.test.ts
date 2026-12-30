@@ -67,12 +67,20 @@ describe('UserService', () => {
 
   let service: UserService;
   let events: UserEventsService;
+  let authenticationPolicy: {
+    assertPasswordLoginEnabled: ReturnType<typeof vi.fn>;
+    isPasswordLoginEnabled: ReturnType<typeof vi.fn>;
+  };
 
   beforeEach(() => {
     vi.resetAllMocks();
     vi.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
     vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     events = new UserEventsService();
+    authenticationPolicy = {
+      assertPasswordLoginEnabled: vi.fn(),
+      isPasswordLoginEnabled: vi.fn().mockReturnValue(true),
+    };
     service = new UserService(
       userRepo as any,
       appConfiguration as any,
@@ -80,9 +88,7 @@ describe('UserService', () => {
       appSettingsService as any,
       userStatistics as any,
       events,
-      {
-        assertPasswordLoginEnabled: vi.fn(),
-      } as any,
+      authenticationPolicy as any,
     );
 
     mockHash.mockResolvedValue('hashed-secret');
@@ -232,6 +238,39 @@ describe('UserService', () => {
 
     expect(userRepo.createManagedAccount).toHaveBeenCalledWith(expect.anything(), [], [], undefined, 1440);
     expect(result.resetUrl).toBe('https://app.example.com/reset-password?token=reset-token');
+  });
+
+  it('createUser creates a normal account without password invitation when local auth is disabled', async () => {
+    authenticationPolicy.isPasswordLoginEnabled.mockReturnValue(false);
+    userRepo.findByUsernameIgnoreCase.mockResolvedValue(null);
+    userRepo.createManagedAccount.mockResolvedValue({ id: 12, username: 'ssouser', name: 'SSO User', resetToken: null });
+
+    const result = await service.createUser({
+      username: 'ssouser',
+      name: 'SSO User',
+      email: 'ssouser@gmail.com',
+      permissionNames: [Permission.LibraryDownload],
+      libraryIds: [3],
+    } as any);
+
+    expect(authenticationPolicy.assertPasswordLoginEnabled).not.toHaveBeenCalled();
+    expect(appSettingsService.getInvitationLifetimeMinutes).not.toHaveBeenCalled();
+    expect(userRepo.createManagedAccount).toHaveBeenCalledWith(
+      expect.objectContaining({
+        username: 'ssouser',
+        name: 'SSO User',
+        email: 'ssouser@gmail.com',
+        isDefaultPassword: false,
+        provisioningMethod: 'local',
+      }),
+      [Permission.LibraryDownload],
+      [3],
+      undefined,
+      null,
+    );
+    expect(result).toEqual({ id: 12, username: 'ssouser', name: 'SSO User' });
+    expect('resetUrl' in result).toBe(false);
+    expect('resetLinkExpiresAt' in result).toBe(false);
   });
 
   it('findById returns user and throws when missing', async () => {

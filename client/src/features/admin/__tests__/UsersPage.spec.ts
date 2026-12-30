@@ -687,4 +687,12 @@ describe('UsersPage attention band', () => {
 
     expect(listUrls().at(-1)).toContain('state=attention')
   })
+
+  it.each([true, false])('shows the Create user action when passwordLoginEnabled is %s', async (passwordLoginEnabled) => {
+    policyState.passwordLoginEnabled = passwordLoginEnabled
+    const wrapper = mount(UsersPage)
+    await flushPromises()
+
+    expect(wrapper.findAll('button').some((button) => button.text().includes('Create user'))).toBe(true)
+  })
 })

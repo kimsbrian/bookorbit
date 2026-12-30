@@ -35,6 +35,23 @@ function toThrowable(error: unknown, fallbackMessage: string): Error {
   return error instanceof Error ? error : new UnauthorizedException(fallbackMessage);
 }
 
+function isGoogleIssuer(issuer: string): boolean {
+  const normalized = issuer.trim().replace(/\/+$/, '').toLowerCase();
+  return normalized === 'https://accounts.google.com' || normalized === 'accounts.google.com';
+}
+
+function extractEligibleGoogleLinkingEmail(idTokenClaims: Record<string, unknown>): string | null {
+  if (idTokenClaims.email_verified !== true) return null;
+  const rawEmail = typeof idTokenClaims.email === 'string' ? idTokenClaims.email.trim().toLowerCase() : '';
+  if (!rawEmail) return null;
+
+  const isGmail = rawEmail.endsWith('@gmail.com') || rawEmail.endsWith('@googlemail.com');
+  const hasHostedDomain = typeof idTokenClaims.hd === 'string' && idTokenClaims.hd.trim().length > 0;
+  if (!isGmail && !hasHostedDomain) return null;
+
+  return rawEmail;
+}
+
 @Injectable()
 export class OidcService {
   private readonly logger = new Logger(OidcService.name);
@@ -186,9 +203,21 @@ export class OidcService {
       jwksUri: disc.jwksUri,
     });
 
+    const idTokenSubject = typeof idTokenClaims.sub === 'string' ? idTokenClaims.sub : '';
     let userInfoClaims: Record<string, unknown> = {};
     if (disc.userinfoEndpoint) {
-      userInfoClaims = await this.tokenClient.fetchUserInfo(disc.userinfoEndpoint, tokens.accessToken);
+      const fetchedUserInfo = await this.tokenClient.fetchUserInfo(disc.userinfoEndpoint, tokens.accessToken);
+      const userInfoSubject = typeof fetchedUserInfo.sub === 'string' ? fetchedUserInfo.sub : '';
+      if (!userInfoSubject || userInfoSubject !== idTokenSubject) {
+        this.logger.warn(
+          '[auth.oidc_callback] [fail] errorClass=UnauthorizedException error="userinfo sub mismatch or missing" - OIDC callback failed',
+        );
+        throw new UnauthorizedException({
+          message: 'Could not complete sign-in with your provider. Please try again or contact your administrator.',
+          errorCode: OidcErrorCode.TOKEN_EXCHANGE_FAILED,
+        });
+      }
+      userInfoClaims = fetchedUserInfo;
     }
 
     const claims = this.claimExtractor.extract(idTokenClaims as Record<string, unknown>, userInfoClaims, claimMapping);
@@ -239,7 +268,7 @@ export class OidcService {
     }
 
     // Default: login flow
-    const user = await this.findOrProvisionUser(claims, provider, disc.issuer, autoProvision);
+    const user = await this.findOrProvisionUser(claims, idTokenClaims as Record<string, unknown>, provider, disc.issuer, autoProvision);
 
     const sid = (idTokenClaims as Record<string, unknown>).sid ? String((idTokenClaims as Record<string, unknown>).sid) : undefined;
     const authResult = await this.authService.issueTokensForUser(user.id, reply, AuthenticationMethod.Oidc, params, {
@@ -263,8 +292,29 @@ export class OidcService {
     return { mode: 'login' as const, ...authResult } as OidcCallbackResponse;
   }
 
+  private async findLocalLinkingCandidate(claims: { username: string }, idTokenClaims: Record<string, unknown>, providerId: number, issuer: string) {
+    if (isGoogleIssuer(issuer)) {
+      const verifiedEmail = extractEligibleGoogleLinkingEmail(idTokenClaims);
+      if (!verifiedEmail) return null;
+      const byEmail = await this.userService.findByEmailIgnoreCase(verifiedEmail);
+      if (!byEmail || !byEmail.active || byEmail.provisioningMethod === 'shared' || byEmail.isSuperuser) {
+        return null;
+      }
+      const existingProviderIdentity = await this.identityRepo.findByUserAndProvider(byEmail.id, providerId);
+      if (existingProviderIdentity) return null;
+      return byEmail;
+    }
+
+    const byUsername = await this.userService.findByUsernameExact(claims.username);
+    if (!byUsername || byUsername.provisioningMethod === 'shared') {
+      return null;
+    }
+    return byUsername;
+  }
+
   private async findOrProvisionUser(
     claims: { subject: string; username: string; name: string; email?: string; avatarUrl?: string; groups: string[] },
+    idTokenClaims: Record<string, unknown>,
     provider: Awaited<ReturnType<OidcProviderService['findByIdOrFail']>>,
     issuer: string,
     autoProvision: OidcAutoProvision,
@@ -274,26 +324,28 @@ export class OidcService {
     let user = identity ? await this.userService.findById(identity.userId) : null;
 
     if (!user && autoProvision.allowLocalLinking) {
-      const byUsername = await this.userService.findByUsernameExact(claims.username);
-      if (byUsername) {
+      const candidate = await this.findLocalLinkingCandidate(claims, idTokenClaims, provider.id, issuer);
+      if (candidate) {
         let linkConflict: unknown;
         try {
           await this.identityRepo.create({
-            userId: byUsername.id,
+            userId: candidate.id,
             providerId: provider.id,
             oidcSubject: claims.subject,
             oidcIssuer: issuer,
           });
           // Also maintain legacy columns for backward compatibility
-          await this.userService.linkOidcIdentity(byUsername.id, claims.subject, issuer, claims.avatarUrl);
+          await this.userService.linkOidcIdentity(candidate.id, claims.subject, issuer, claims.avatarUrl);
 
           this.auditEvents.emit(AUDIT_EVENT, {
-            userId: byUsername.id,
-            actorUsername: byUsername.username,
+            userId: candidate.id,
+            actorUsername: candidate.username,
             action: AuditAction.OidcIdentityLinked,
             resource: AuditResource.OidcIdentity,
-            resourceId: byUsername.id,
-            description: `OIDC identity auto-linked to existing local account (issuer: ${issuer})`,
+            resourceId: candidate.id,
+            description: isGoogleIssuer(issuer)
+              ? `OIDC identity auto-linked to existing local account by verified email (issuer: ${issuer})`
+              : `OIDC identity auto-linked to existing local account (issuer: ${issuer})`,
           });
         } catch (error) {
           if (!isUniqueViolation(error)) throw error;
@@ -362,6 +414,10 @@ export class OidcService {
         message: 'Your account has not been set up. Contact your administrator for access.',
         errorCode: OidcErrorCode.USER_NOT_PROVISIONED,
       });
+    }
+
+    if (user.provisioningMethod === 'shared') {
+      throw new UnauthorizedException('Shared accounts cannot sign in with OIDC.');
     }
 
     if (!user.active) {

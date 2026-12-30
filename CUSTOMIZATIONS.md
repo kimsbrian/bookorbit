@@ -1,0 +1,145 @@
+# Fork Customizations
+
+This repository (`kimsbrian/bookorbit`) is a personal fork of `bookorbit/bookorbit` maintained for a self-hosted Unraid deployment.
+
+This document is the source of truth for every intentional deviation from upstream. Keep customizations small, well-tested, and localized so upstream release merges stay predictable.
+
+## Design Principles
+
+- **Invite-only by default**: OIDC auto-provisioning remains disabled (`autoProvision.enabled = false`) and self-registration remains off when local auth is disabled.
+- **Zero data loss**: Existing users, linked `oidc_identities`, legacy `users.oidc_subject` / `users.oidc_issuer` fields, permissions, library access, and reading data must be preserved across logins and upgrades.
+- **No unnecessary schema changes**: Reuse existing PostgreSQL tables, columns, and indexes (`users.email`, `users_email_lower_uidx`, `users.provisioning_method`, `oidc_providers.auto_provision`, `oidc_identities`) rather than adding fork-specific Drizzle migrations.
+- **Prefer upstream**: If upstream ships a native equivalent for any item below, retire the fork customization during an upstream update review.
+
+## Customization Inventory
+
+| ID        | Summary                                                                        | Status      | Schema Changes | Primary Touchpoints                                                                                                                                                                          |
+| --------- | ------------------------------------------------------------------------------ | ----------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CUST-01` | Allow admins to create normal users when `DISABLE_LOCAL_AUTH=true`             | Implemented | None           | `server/src/modules/user/user.service.ts`, `client/src/features/admin/UsersPage.vue`, `client/src/features/admin/UserFormDrawer.vue`, `client/src/features/admin/composables/useUserForm.ts` |
+| `CUST-02` | Automatic Google OIDC linking by verified email only (skipping username match) | Implemented | None           | `server/src/modules/auth/oidc/oidc.service.ts`, `server/src/modules/user/user.repository.ts`, `server/src/modules/user/user.service.ts`, `client/src/locales/en.json`                        |
+| `CUST-03` | Prevent shared accounts from entering OIDC login loops                         | Implemented | None           | `server/src/modules/auth/oidc/oidc.service.ts`                                                                                                                                               |
+| `CUST-04` | Preserve invite-only access with auto-provisioning disabled                    | Enforced    | None           | `server/src/modules/auth/oidc/oidc.service.ts`, `server/src/modules/auth/auth.service.ts`                                                                                                    |
+| `CUST-05` | Preserve existing linked identities and user data                              | Enforced    | None           | `server/src/modules/auth/oidc/oidc.service.ts`, `server/src/modules/user/oidc-identity.repository.ts`                                                                                        |
+
+---
+
+## Detailed Specifications
+
+### CUST-01: Create Normal User Accounts When `DISABLE_LOCAL_AUTH=true`
+
+**Upstream behavior:**
+
+- `UserService.createUser()` calls `authenticationPolicy.assertPasswordLoginEnabled()`, which rejects `POST /api/v1/users` with `403 Forbidden` (`PASSWORD_AUTH_DISABLED`) whenever `DISABLE_LOCAL_AUTH=true`.
+- It also always generates a password reset/invitation token and sets `isDefaultPassword: true`.
+- In the admin UI, `UsersPage.vue` changes the create button to "Create shared account", and `UserFormDrawer.vue` forces `isSharedAccount = true` while hiding the shared-account toggle when `!passwordLoginEnabled`.
+
+**Implemented fork behavior:**
+
+- Administrators with `Permission.ManageUsers` can create normal (`provisioningMethod: 'local'`) user accounts via `POST /api/v1/users` when `DISABLE_LOCAL_AUTH=true`.
+- When `DISABLE_LOCAL_AUTH=true`:
+  - A 32-byte random high-entropy password hash is stored to satisfy the `NOT NULL` column constraint without changing the schema.
+  - `isDefaultPassword` is set to `false` so the account is not stuck in the admin attention band for an unusable default password.
+  - No password reset/invitation token is generated or returned (`resetUrl` and `resetLinkExpiresAt` are omitted).
+  - Password login, `/forgot-password`, `/reset-password`, and self-registration remain disabled.
+- When `DISABLE_LOCAL_AUTH=false`, existing password invitation behavior is preserved unchanged.
+- In the admin UI:
+  - `UsersPage.vue` keeps the "Create user" action in both local-auth and SSO-only modes.
+  - `UserFormDrawer.vue` defaults to normal user creation while keeping the optional shared-account checkbox available to superusers only (matching `POST /api/v1/users/shared`).
+  - `useUserForm.ts` handles create responses without `resetUrl` / `resetLinkExpiresAt` cleanly without opening the password-reset modal.
+
+**Regression tests:**
+
+- `server/src/modules/user/user.service.test.ts`: verifies `createUser` in both local-auth-enabled and SSO-only modes.
+- `client/src/features/admin/__tests__/UserFormDrawer.spec.ts`: verifies default normal user creation without reset link and optional shared account creation when `passwordLoginEnabled` is `false`.
+- `client/src/features/admin/__tests__/UsersPage.spec.ts`: verifies "Create user" action is shown for both `passwordLoginEnabled: true` and `false`.
+
+**Upstream retirement criteria:**
+
+- Upstream allows pre-provisioning normal/OIDC-ready accounts in SSO-only (`DISABLE_LOCAL_AUTH=true`) mode without requiring local password login.
+
+---
+
+### CUST-02: Automatic Google OIDC Linking by Verified Email Only
+
+**Upstream behavior:**
+
+- `OidcService.findOrProvisionUser()` only links local accounts by exact `username` match (`userService.findByUsernameExact(claims.username)`) when `autoProvision.allowLocalLinking` is `true`.
+- Google OIDC does not provide `preferred_username`, so `claims.username` falls back to `email` or `sub`, which fails to match pre-created local accounts whose usernames differ from their Google email address.
+- `UserRepository.findByEmail()` performs a case-sensitive match (`eq(users.email, email)`), even though the database enforces case-insensitive uniqueness via `users_email_lower_uidx`.
+
+**Implemented fork behavior:**
+
+- Before consuming any UserInfo response claims, `OidcService.handleCallback()` verifies that `userinfo.sub` is a non-empty string matching the validated ID token `sub` (OIDC Core Section 5.3.2), rejecting mismatched or missing subjects with `UnauthorizedException`.
+- Existing `(providerId, oidcSubject)` identity links in `oidc_identities` always run first (`CUST-05`).
+- For Google OIDC (`https://accounts.google.com` or `accounts.google.com`), when no identity exists and `autoProvision.allowLocalLinking` is `true`:
+  - Username matching (`findByUsernameExact`) is skipped completely.
+  - Linking uses verified email ONLY, read directly from the validated Google ID token (`idTokenClaims`), never from `userInfo`.
+  - Requires `idTokenClaims.email_verified === true` (strict boolean) and a non-empty `idTokenClaims.email`.
+  - Requires either a Gmail address (`@gmail.com` or `@googlemail.com`) or a non-empty Google Workspace hosted domain (`hd`) claim in the validated ID token.
+  - Matches `users.email` case-insensitively via `UserRepository.findByEmailIgnoreCase()` (backed by `users_email_lower_uidx`).
+  - Never automatically links inactive (`active === false`), shared (`provisioningMethod === 'shared'`), superuser (`isSuperuser === true`), or already-linked-on-this-provider accounts.
+  - Persists the link in `oidc_identities` and legacy `users.oidc_subject` / `users.oidc_issuer` columns, emitting `AuditAction.OidcIdentityLinked`.
+- For non-Google OIDC providers, existing username-based linking behavior is preserved (with the `shared` account guard from `CUST-03`).
+- `client/src/locales/en.json` updates `settings.oidc.form.allowLocalLinkingHint` to describe Google verified-email linking vs. username matching for other providers.
+
+**Regression tests:**
+
+- `server/src/modules/auth/oidc/oidc.service.test.ts`:
+  - Google email matching one account's username and another account's email links only the email-matching account and never calls `findByUsernameExact`.
+  - Case-insensitive Gmail matching and Google Workspace `hd` claim matching.
+  - Rejection of missing email, `email_verified: false`, missing `email_verified`, string `'true'`, and non-Gmail email without `hd`.
+  - Refusal to auto-link inactive, shared, or superuser accounts.
+  - Preservation of username-based linking for non-Google providers.
+
+**Upstream retirement criteria:**
+
+- Upstream adds native Google verified-email local account linking with equivalent safety guards while keeping `autoProvision.enabled = false` independent.
+
+---
+
+### CUST-03: Prevent Shared Accounts From Entering OIDC Login Loops
+
+**Upstream behavior:**
+
+- `OidcService.generateLinkState()` blocks `shared` accounts from manually linking OIDC, but `OidcService.findOrProvisionUser()` did not reject `provisioningMethod === 'shared'` during auto-linking or OIDC login.
+- `AuthService.canActNow()` rejects authenticated requests from `shared` accounts without an active magic link, causing an OIDC callback -> 401 -> `/login` redirect loop if a shared account resolved via OIDC.
+
+**Implemented fork behavior:**
+
+- `OidcService.findLocalLinkingCandidate()` never returns a `shared` account (for Google or non-Google providers).
+- `OidcService.findOrProvisionUser()` rejects any resolved `shared` account with `UnauthorizedException` before calling `authService.issueTokensForUser()`.
+
+**Regression tests:**
+
+- `server/src/modules/auth/oidc/oidc.service.test.ts`: verifies shared accounts are rejected both when auto-linking (Google and non-Google) and when an existing `oidc_identities` row points to a shared account, without issuing tokens.
+
+**Upstream retirement criteria:**
+
+- Upstream blocks `shared` accounts in both OIDC auto-linking and OIDC login resolution.
+
+---
+
+### CUST-04: Preserve Invite-Only Access With Auto-Provisioning Disabled
+
+**Invariant:**
+
+- `autoProvision.enabled` and `autoProvision.allowLocalLinking` remain independent.
+- When `autoProvision.enabled` is `false` and `autoProvision.allowLocalLinking` is `true`, unmatched or ineligible OIDC logins are rejected with `OidcErrorCode.USER_NOT_PROVISIONED` and `userService.createOidcUser` is never called.
+- Self-registration remains disabled when `DISABLE_LOCAL_AUTH=true`.
+
+**Regression tests:**
+
+- `server/src/modules/auth/oidc/oidc.service.test.ts`: verifies `createOidcUser` is never called when `autoProvision.enabled` is `false`.
+
+---
+
+### CUST-05: Preserve Existing Linked Identities and User Data
+
+**Invariant:**
+
+- `oidc_identities` lookup by `(provider.id, claims.subject)` always takes precedence over local linking.
+- Existing linked users continue logging in with their existing account, permissions, library access, and reading history even if their email changes or `allowLocalLinking` is `false`.
+
+**Regression tests:**
+
+- `server/src/modules/auth/oidc/oidc.service.test.ts`: verifies existing `(providerId, subject)` links for Google sign in directly without invoking `findByUsernameExact` or `findByEmailIgnoreCase`.

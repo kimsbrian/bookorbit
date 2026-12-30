@@ -343,8 +343,11 @@ export function useUserForm(
       body: JSON.stringify({ ...payload, email: trimmedEmail }),
     })
     if (!res.ok) return profileFailure(res, 'createUser')
-    const { resetUrl, resetLinkExpiresAt }: PasswordResetLink = await res.json()
-    return { ok: true, resetLink: { resetUrl, resetLinkExpiresAt } }
+    const body = (await res.json()) as Partial<PasswordResetLink>
+    if (body.resetUrl && body.resetLinkExpiresAt) {
+      return { ok: true, resetLink: { resetUrl: body.resetUrl, resetLinkExpiresAt: body.resetLinkExpiresAt } }
+    }
+    return { ok: true }
   }
 
   async function save(): Promise<UserFormSaveResult> {

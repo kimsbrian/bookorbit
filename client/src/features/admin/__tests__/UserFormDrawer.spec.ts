@@ -379,6 +379,55 @@ describe('UserFormDrawer saving', () => {
     expect(wrapper.emitted('saved')?.[0]).toEqual([{ resetUrl: 'https://example.test/reset/abc', resetLinkExpiresAt: '2026-07-01T12:00:00Z' }])
   })
 
+  it('defaults to normal account creation without a reset link when local auth is disabled', async () => {
+    apiMock.mockImplementation(async (input: string) => {
+      if (input === '/api/v1/users') return jsonResponse({ id: 22, username: 'grace', name: 'Grace Hopper' })
+      return jsonResponse({})
+    })
+
+    const wrapper = await mountDrawer({ user: null, passwordLoginEnabled: false, canManageSuperuser: true })
+    const sharedToggle = wrapper.find<HTMLInputElement>('input[type="checkbox"]')
+    expect(sharedToggle.exists()).toBe(true)
+    expect(sharedToggle.element.checked).toBe(false)
+
+    await wrapper.find('#user-form-name').setValue('Grace Hopper')
+    await wrapper.find('#user-form-username').setValue('grace')
+    await wrapper.find('#user-form-email').setValue('grace@gmail.com')
+
+    const save = wrapper.findAll('button').find((button) => button.text() === 'Save')
+    await save?.trigger('click')
+    await flushPromises()
+
+    expect(apiMock).toHaveBeenCalledWith('/api/v1/users', expect.objectContaining({ method: 'POST' }))
+    expect(wrapper.emitted('saved')?.[0]).toEqual([undefined])
+  })
+
+  it('still allows optional shared account creation for superusers when local auth is disabled', async () => {
+    apiMock.mockImplementation(async (input: string) => {
+      if (input === '/api/v1/users/shared') return jsonResponse({ id: 23, username: 'kiosk', name: 'Kiosk' })
+      return jsonResponse({})
+    })
+
+    const wrapper = await mountDrawer({ user: null, passwordLoginEnabled: false, canManageSuperuser: true })
+    const sharedToggle = wrapper.find<HTMLInputElement>('input[type="checkbox"]')
+    await sharedToggle.setValue(true)
+
+    await wrapper.find('#user-form-name').setValue('Kiosk')
+    await wrapper.find('#user-form-username').setValue('kiosk')
+
+    const save = wrapper.findAll('button').find((button) => button.text() === 'Save')
+    await save?.trigger('click')
+    await flushPromises()
+
+    expect(apiMock).toHaveBeenCalledWith('/api/v1/users/shared', expect.objectContaining({ method: 'POST' }))
+    expect(wrapper.emitted('saved')?.[0]).toEqual([undefined])
+  })
+
+  it.each([true, false])('hides the shared account checkbox for non-superusers when passwordLoginEnabled is %s', async (passwordLoginEnabled) => {
+    const wrapper = await mountDrawer({ user: null, passwordLoginEnabled, canManageSuperuser: false })
+    expect(wrapper.find('input[type="checkbox"]').exists()).toBe(false)
+  })
+
   it('asks the page to delete rather than confirming inside the editor', async () => {
     const wrapper = await mountDrawer({ canDelete: true })
     const remove = wrapper.findAll('button').find((button) => button.text() === 'Delete')

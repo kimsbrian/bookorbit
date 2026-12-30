@@ -1144,7 +1144,7 @@
         "autoProvisionUsers": "Auto-provision users",
         "autoProvisionUsersHint": "Create accounts on first OIDC login if user does not exist.",
         "allowLocalLinking": "Allow local account linking",
-        "allowLocalLinkingHint": "Link OIDC identity to an existing local account by username match.",
+        "allowLocalLinkingHint": "Link OIDC identity to an existing local account. Google links active, non-shared, non-superuser accounts by verified Gmail or Google Workspace email only; other providers match by username.",
         "defaultPermissions": "Default permissions",
         "defaultPermissionsHint": "Permissions granted to new users on first OIDC login.",
         "createProvider": "Create Provider",

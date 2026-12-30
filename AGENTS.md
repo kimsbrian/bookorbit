@@ -183,3 +183,10 @@ Prefer simple feature boundaries and clear ownership. Match existing project pat
 - Dev: `docker-compose.dev.yml` spins up PostgreSQL only. The app runs natively via `pnpm dev`.
 - Production: `docker-compose.yml` is the deployment compose (app + Postgres + migration job). `Dockerfile` is a multi-stage build that builds the client and server into a slim final image.
 - Required env vars: `DATABASE_URL`, `PORT`, `NODE_ENV`, `JWT_SECRET`, `JWT_EXPIRES_IN`, `JWT_REFRESH_EXPIRES_IN`, `BOOKS_PATH`.
+
+## Fork Maintenance
+
+This repository (`kimsbrian/bookorbit`) is a personal fork of `bookorbit/bookorbit`. Before making auth/OIDC/user changes or merging upstream releases, read:
+
+- [CUSTOMIZATIONS.md](CUSTOMIZATIONS.md) - intended fork customizations, invariants, touchpoints, and required regression tests.
+- [MAINTENANCE.md](MAINTENANCE.md) - upstream stable release sync workflow, semantic review process, approval rules, and image publishing roadmap.
