@@ -1,5 +1,5 @@
 import { Readable } from 'stream';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Logger } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { EmailSendOrchestrator } from './email-send-orchestrator.service';
 import { EmailProviderResolver } from './email-provider-resolver';
@@ -12,8 +12,11 @@ import { EmailPreferencesService } from './email-preferences.service';
 import { EmailSendLogService } from './email-send-log.service';
 import { EmailTransportService } from './email-transport.service';
 import { EmailBookAccessService } from './email-book-access.service';
+import { EmailBookReadRepository } from './email-book-read.repository';
 import { NotificationService } from '../notification/notification.service';
 import { BookService } from '../book/book.service';
+import { DeliveryArtifactService, StaleDeliverySourceException } from '../book/delivery-artifact.service';
+import { ScannerService } from '../scanner/scanner.service';
 import type { RequestUser } from '../../common/types/request-user';
 import type { SendBookDto } from './dto/send-book.dto';
 import * as fs from 'fs';
@@ -408,6 +411,237 @@ describe('EmailSendOrchestrator', () => {
       const file = { absolutePath: '/library/some/book', relPath: 'some/old-book', format: null } as any;
       const filename = (orchestrator as any).buildAttachmentFilename(file);
       expect(filename).toBe('book');
+    });
+  });
+
+  describe('stale delivery source automatic recovery', () => {
+    const staleFile = {
+      id: 100,
+      bookId: 1,
+      libraryFolderId: 1,
+      absolutePath: '/library/Author/Book/book.epub',
+      relPath: 'Author/Book/book.epub',
+      ino: 1001n,
+      sizeBytes: 1024,
+      mtime: new Date('2024-01-01T00:00:00Z'),
+      fileHash: 'hash-unchanged',
+      format: 'epub',
+      role: 'content',
+      sortOrder: 0,
+      mediaOverlayAvailable: false,
+    };
+
+    const repairedFile = {
+      ...staleFile,
+      sizeBytes: 2048,
+      mtime: new Date('2024-06-01T00:00:00Z'),
+    };
+
+    function makeArtifact(sourceRevision = 'rev-1', path = staleFile.absolutePath) {
+      return {
+        artifactId: 'art-1',
+        sourceRevision,
+        requestedVariant: 'original' as const,
+        actualVariant: 'original' as const,
+        outcome: 'original' as const,
+        path,
+        sha256: sourceRevision,
+        sizeBytes: 2048,
+        release: vi.fn().mockResolvedValue(undefined),
+      };
+    }
+
+    async function createRecoveryOrchestrator(
+      overrides: {
+        artifacts?: { prepare: ReturnType<typeof vi.fn> };
+        scanner?: { rescanRegisteredFileAndWait: ReturnType<typeof vi.fn> };
+        bookReadRepository?: { findBookById: ReturnType<typeof vi.fn>; findFileForBook: ReturnType<typeof vi.fn> };
+        sendMail?: ReturnType<typeof vi.fn>;
+      } = {},
+    ) {
+      const artifactsMock = overrides.artifacts ?? { prepare: vi.fn().mockResolvedValue(makeArtifact()) };
+      const scannerMock = overrides.scanner ?? { rescanRegisteredFileAndWait: vi.fn().mockResolvedValue(true) };
+      const bookReadRepoMock = overrides.bookReadRepository ?? {
+        findBookById: vi.fn().mockResolvedValue({ id: 1, libraryId: 7 }),
+        findFileForBook: vi.fn().mockResolvedValue(repairedFile),
+      };
+      const sendMailMock = overrides.sendMail ?? vi.fn().mockResolvedValue({ messageId: 'msg-1' });
+      const sendLogMock = {
+        create: vi.fn().mockResolvedValue({ id: 400 }),
+        updateDelivery: vi.fn().mockResolvedValue(undefined),
+        markSent: vi.fn().mockResolvedValue(undefined),
+        markFailed: vi.fn().mockResolvedValue({ isFinal: true }),
+      };
+
+      const mod = await Test.createTestingModule({
+        providers: [
+          EmailSendOrchestrator,
+          { provide: BookService, useValue: { resolveSelectionToIds: vi.fn().mockResolvedValue([1]) } },
+          { provide: EmailBookAccessService, useValue: { assertUserCanAccessBooks: vi.fn().mockResolvedValue(undefined) } },
+          { provide: EmailProviderResolver, useValue: { resolve: vi.fn().mockResolvedValue(mockProvider) } },
+          { provide: EmailFileSelector, useValue: { select: vi.fn().mockResolvedValue(staleFile) } },
+          {
+            provide: EmailRecipientService,
+            useValue: {
+              getOwnedById: vi.fn().mockResolvedValue(mockRecipient),
+              getOwnedByIds: vi.fn().mockResolvedValue([mockRecipient]),
+            },
+          },
+          { provide: EmailRecipientGroupService, useValue: { expandOwnedGroupToRecipientIds: vi.fn().mockResolvedValue([]) } },
+          { provide: EmailTemplateService, useValue: { resolveTemplate: vi.fn().mockResolvedValue(mockTemplate) } },
+          { provide: EmailTemplateContextService, useValue: { buildForBook: vi.fn().mockResolvedValue({ title: 'Book Title' }) } },
+          { provide: EmailPreferencesService, useValue: { getForUser: vi.fn().mockResolvedValue(null) } },
+          { provide: EmailSendLogService, useValue: sendLogMock },
+          { provide: EmailTransportService, useValue: { buildTransporter: vi.fn().mockReturnValue({ sendMail: sendMailMock }) } },
+          { provide: NotificationService, useValue: { notify: vi.fn().mockResolvedValue(undefined) } },
+          { provide: DeliveryArtifactService, useValue: artifactsMock },
+          { provide: ScannerService, useValue: scannerMock },
+          { provide: EmailBookReadRepository, useValue: bookReadRepoMock },
+        ],
+      }).compile();
+
+      return {
+        orchestrator: mod.get(EmailSendOrchestrator),
+        artifactsMock,
+        scannerMock,
+        bookReadRepoMock,
+        sendLogMock,
+        sendMailMock,
+      };
+    }
+
+    beforeEach(() => {
+      vi.spyOn(global, 'setImmediate').mockImplementation(() => 0 as any);
+    });
+
+    it('leaves normal delivery unaffected without invoking single-file repair', async () => {
+      const { orchestrator: svc, artifactsMock, scannerMock } = await createRecoveryOrchestrator();
+
+      const result = await svc.send({ bookIds: [1], recipientIds: [10] }, mockUser);
+
+      expect(result).toEqual({ queued: 1 });
+      expect(artifactsMock.prepare).toHaveBeenCalledTimes(1);
+      expect(scannerMock.rescanRegisteredFileAndWait).not.toHaveBeenCalled();
+    });
+
+    it('repairs stale metadata once for unchanged content, reloads the file, and logs without sensitive user data', async () => {
+      const warnSpy = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const logSpy = vi.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+      const artifact = makeArtifact('rev-repaired');
+      const artifactsMock = {
+        prepare: vi
+          .fn()
+          .mockRejectedValueOnce(new StaleDeliverySourceException(['sizeBytes', 'mtime']))
+          .mockResolvedValueOnce(artifact),
+      };
+      const { orchestrator: svc, scannerMock, bookReadRepoMock } = await createRecoveryOrchestrator({ artifacts: artifactsMock });
+
+      const result = await svc.send({ bookIds: [1], recipientIds: [10] }, mockUser);
+
+      expect(result).toEqual({ queued: 1 });
+      expect(scannerMock.rescanRegisteredFileAndWait).toHaveBeenCalledTimes(1);
+      expect(scannerMock.rescanRegisteredFileAndWait).toHaveBeenCalledWith(7, 1, 100, staleFile.absolutePath);
+      expect(bookReadRepoMock.findFileForBook).toHaveBeenCalledWith(1, 100);
+      expect(artifactsMock.prepare).toHaveBeenCalledTimes(2);
+      expect(artifactsMock.prepare).toHaveBeenNthCalledWith(2, repairedFile, 'original', undefined);
+
+      const repairLogs = [...warnSpy.mock.calls, ...logSpy.mock.calls]
+        .map((args) => String(args[0]))
+        .filter((msg) => msg.includes('[email.delivery_repair]'));
+      expect(repairLogs.some((msg) => msg.includes('[start] bookId=1 fileId=100 mismatchedFields=sizeBytes,mtime'))).toBe(true);
+      expect(repairLogs.some((msg) => msg.includes('[end] bookId=1 fileId=100') && msg.includes('outcome=repaired'))).toBe(true);
+      expect(repairLogs.every((msg) => !msg.includes(mockRecipient.email) && !msg.includes(mockUser.email))).toBe(true);
+    });
+
+    it('refuses recovery when the repaired file has genuinely changed content hash', async () => {
+      vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const artifactsMock = {
+        prepare: vi.fn().mockRejectedValueOnce(new StaleDeliverySourceException(['sizeBytes'])),
+      };
+      const bookReadRepoMock = {
+        findBookById: vi.fn().mockResolvedValue({ id: 1, libraryId: 7 }),
+        findFileForBook: vi.fn().mockResolvedValue({ ...repairedFile, fileHash: 'hash-completely-different' }),
+      };
+      const {
+        orchestrator: svc,
+        scannerMock,
+        sendMailMock,
+      } = await createRecoveryOrchestrator({
+        artifacts: artifactsMock,
+        bookReadRepository: bookReadRepoMock,
+      });
+
+      await expect(svc.send({ bookIds: [1], recipientIds: [10] }, mockUser)).rejects.toBeInstanceOf(StaleDeliverySourceException);
+      expect(scannerMock.rescanRegisteredFileAndWait).toHaveBeenCalledTimes(1);
+      expect(artifactsMock.prepare).toHaveBeenCalledTimes(1);
+      expect(sendMailMock).not.toHaveBeenCalled();
+    });
+
+    it('preserves pinned sourceRevision checks in prepareAttachment when content changed', async () => {
+      vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const artifactsMock = {
+        prepare: vi
+          .fn()
+          .mockRejectedValueOnce(new StaleDeliverySourceException(['mtime']))
+          .mockRejectedValueOnce(new ConflictException({ code: 'DELIVERY_SOURCE_CHANGED' })),
+      };
+      const { orchestrator: svc, scannerMock } = await createRecoveryOrchestrator({ artifacts: artifactsMock });
+      const task = {
+        bookId: 1,
+        userId: 1,
+        recipientId: 10,
+        recipientEmail: 'recipient@test.com',
+        recipientName: 'Recipient',
+        deviceType: 'kindle',
+        preferredFormat: 'epub',
+        effectiveTemplateId: null,
+        sourceRevision: 'pinned-rev-1',
+      };
+
+      await expect((svc as any).prepareAttachment(staleFile, task)).rejects.toBeInstanceOf(ConflictException);
+      expect(scannerMock.rescanRegisteredFileAndWait).toHaveBeenCalledTimes(1);
+      expect(artifactsMock.prepare).toHaveBeenNthCalledWith(2, repairedFile, null, 'pinned-rev-1');
+    });
+
+    it('does not attempt recovery for unsafe paths', async () => {
+      const unsafeError = new ForbiddenException({ code: 'DELIVERY_SOURCE_OUTSIDE_LIBRARY' });
+      const artifactsMock = {
+        prepare: vi.fn().mockRejectedValueOnce(unsafeError),
+      };
+      const { orchestrator: svc, scannerMock, sendMailMock } = await createRecoveryOrchestrator({ artifacts: artifactsMock });
+
+      await expect(svc.send({ bookIds: [1], recipientIds: [10] }, mockUser)).rejects.toBe(unsafeError);
+      expect(scannerMock.rescanRegisteredFileAndWait).not.toHaveBeenCalled();
+      expect(artifactsMock.prepare).toHaveBeenCalledTimes(1);
+      expect(sendMailMock).not.toHaveBeenCalled();
+    });
+
+    it('terminates without looping when single-file repair fails or retry still sees stale metadata', async () => {
+      vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+      // Case 1: rescanRegisteredFileAndWait returns false
+      const artifactsFailRepair = {
+        prepare: vi.fn().mockRejectedValue(new StaleDeliverySourceException(['sizeBytes'])),
+      };
+      const scannerFailRepair = { rescanRegisteredFileAndWait: vi.fn().mockResolvedValue(false) };
+      const case1 = await createRecoveryOrchestrator({ artifacts: artifactsFailRepair, scanner: scannerFailRepair });
+
+      await expect(case1.orchestrator.send({ bookIds: [1], recipientIds: [10] }, mockUser)).rejects.toBeInstanceOf(StaleDeliverySourceException);
+      expect(scannerFailRepair.rescanRegisteredFileAndWait).toHaveBeenCalledTimes(1);
+      expect(artifactsFailRepair.prepare).toHaveBeenCalledTimes(1);
+      expect(case1.sendMailMock).not.toHaveBeenCalled();
+
+      // Case 2: repair returns true, but retry still throws StaleDeliverySourceException
+      const artifactsStillStale = {
+        prepare: vi.fn().mockRejectedValue(new StaleDeliverySourceException(['mtime'])),
+      };
+      const scannerSucceeds = { rescanRegisteredFileAndWait: vi.fn().mockResolvedValue(true) };
+      const case2 = await createRecoveryOrchestrator({ artifacts: artifactsStillStale, scanner: scannerSucceeds });
+
+      await expect(case2.orchestrator.send({ bookIds: [1], recipientIds: [10] }, mockUser)).rejects.toBeInstanceOf(StaleDeliverySourceException);
+      expect(scannerSucceeds.rescanRegisteredFileAndWait).toHaveBeenCalledTimes(1);
+      expect(artifactsStillStale.prepare).toHaveBeenCalledTimes(2);
+      expect(case2.sendMailMock).not.toHaveBeenCalled();
     });
   });
 });

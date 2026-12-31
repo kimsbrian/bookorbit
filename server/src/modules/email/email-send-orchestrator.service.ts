@@ -1,4 +1,4 @@
-import { ForbiddenException, BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
+import { ForbiddenException, BadRequestException, Inject, Injectable, Logger, Optional, forwardRef } from '@nestjs/common';
 import type { Readable } from 'stream';
 import { createReadStream } from 'fs';
 import { openDeliveryStream } from '../book/delivery-stream';
@@ -9,7 +9,8 @@ import { tmpdir } from 'os';
 import { basename, join } from 'path';
 
 import { Permission, NotificationType } from '@bookorbit/types';
-import { DeliveryArtifactService, type DeliveryArtifact } from '../book/delivery-artifact.service';
+import { DeliveryArtifactService, StaleDeliverySourceException, type DeliveryArtifact } from '../book/delivery-artifact.service';
+import { ScannerService } from '../scanner/scanner.service';
 import { UserService } from '../user/user.service';
 import type { ReadAloudDeliveryPreference } from '@bookorbit/types';
 import type { BookFile } from '../../db/schema';
@@ -19,6 +20,7 @@ import { AudiolessEpubService } from '../book/audioless-epub.service';
 import { BookService } from '../book/book.service';
 import { sanitizeLogValue } from '../../common/utils/log-sanitize.utils';
 import { EmailBookAccessService } from './email-book-access.service';
+import { EmailBookReadRepository } from './email-book-read.repository';
 import { EmailFileSelector } from './email-file-selector';
 import { EmailPreferencesService } from './email-preferences.service';
 import { EmailProviderResolver } from './email-provider-resolver';
@@ -50,6 +52,7 @@ const EMAIL_SEND_EVENT = 'email.send';
 const EMAIL_RESEND_EVENT = 'email.resend';
 const EMAIL_QUICK_SEND_EVENT = 'email.quick-send';
 const EMAIL_DISPATCH_EVENT = 'email.dispatch';
+const EMAIL_DELIVERY_REPAIR_EVENT = 'email.delivery_repair';
 
 @Injectable()
 export class EmailSendOrchestrator {
@@ -71,6 +74,8 @@ export class EmailSendOrchestrator {
     @Optional() private readonly audiolessEpubService?: AudiolessEpubService,
     @Optional() private readonly artifacts?: DeliveryArtifactService,
     @Optional() private readonly users?: UserService,
+    @Optional() @Inject(forwardRef(() => ScannerService)) private readonly scanner?: ScannerService,
+    @Optional() private readonly bookReadRepository?: EmailBookReadRepository,
   ) {}
 
   async send(dto: SendBookDto, user: RequestUser): Promise<EmailSendAccepted> {
@@ -247,7 +252,7 @@ export class EmailSendOrchestrator {
     fileId: number | null,
     user: RequestUser,
   ) {
-    const file =
+    let file =
       task.deliveryPolicy === 'original' && task.deviceType !== 'kindle'
         ? await this.fileSelector.select(task.bookId, fileId, task.preferredFormat, true)
         : await this.fileSelector.select(task.bookId, fileId, task.preferredFormat);
@@ -276,9 +281,10 @@ export class EmailSendOrchestrator {
 
     if (this.artifacts) {
       try {
-        const source = await this.artifacts.prepare(file, 'original');
-        task.sourceRevision = source.sourceRevision;
-        await source.release();
+        const prepared = await this.prepareWithStaleSourceRecovery(task.bookId, file, 'original');
+        file = prepared.file;
+        task.sourceRevision = prepared.artifact.sourceRevision;
+        await prepared.artifact.release();
         await this.sendLogService.updateDelivery(logEntry.id, { sourceRevision: task.sourceRevision });
       } catch (error) {
         await this.sendLogService.updateDelivery(logEntry.id, { dispatchPhase: 'failed', failureCode: 'DELIVERY_PREPARATION_FAILED' });
@@ -417,11 +423,8 @@ export class EmailSendOrchestrator {
     task: SendTask,
   ): Promise<{ path: string; cleanup: () => Promise<void>; artifact?: DeliveryArtifact }> {
     if (this.artifacts) {
-      const artifact = await this.artifacts.prepare(
-        file,
-        task.capturedArtifact?.actualVariant === 'original' ? 'original' : (task.deliveryPolicy ?? null),
-        task.sourceRevision,
-      );
+      const requestedVariant = task.capturedArtifact?.actualVariant === 'original' ? 'original' : (task.deliveryPolicy ?? null);
+      const { artifact } = await this.prepareWithStaleSourceRecovery(task.bookId, file, requestedVariant, task.sourceRevision);
       if (task.capturedArtifact && task.capturedArtifact.sha256 !== artifact.sha256) {
         await artifact.release();
         throw new ConflictException({ code: 'DELIVERY_ARTIFACT_UNAVAILABLE' });
@@ -451,6 +454,84 @@ export class EmailSendOrchestrator {
         `[${EMAIL_DISPATCH_EVENT}] [fail] bookId=${task.bookId} fileId=${file.id} errorClass=${err.constructor.name} error="${sanitizeLogValue(err.message)}" - audioless rebuild failed, sending original EPUB`,
       );
       return original;
+    }
+  }
+
+  private async prepareWithStaleSourceRecovery(
+    bookId: number,
+    file: BookFile,
+    requestedVariant: ReadAloudDeliveryPreference | null,
+    expectedRevision?: string,
+  ): Promise<{ artifact: DeliveryArtifact; file: BookFile }> {
+    try {
+      const artifact = await this.artifacts!.prepare(file, requestedVariant, expectedRevision);
+      return { artifact, file };
+    } catch (error) {
+      if (!(error instanceof StaleDeliverySourceException) || !this.scanner || !this.bookReadRepository) {
+        throw error;
+      }
+
+      const startedAt = Date.now();
+      const mismatchedFields = error.mismatchedFields.length > 0 ? error.mismatchedFields.join(',') : 'unknown';
+      this.logger.warn(
+        `[${EMAIL_DELIVERY_REPAIR_EVENT}] [start] bookId=${bookId} fileId=${file.id} mismatchedFields=${mismatchedFields} - repairing stale delivery source`,
+      );
+
+      const book = await this.bookReadRepository.findBookById(bookId);
+      if (!book) {
+        this.logger.warn(
+          `[${EMAIL_DELIVERY_REPAIR_EVENT}] [fail] bookId=${bookId} fileId=${file.id} durationMs=${Date.now() - startedAt} outcome=book_not_found errorClass=StaleDeliverySourceException error="${sanitizeLogValue('book record not found')}" - stale delivery source repair failed`,
+        );
+        throw error;
+      }
+
+      let repaired: boolean;
+      try {
+        repaired = await this.scanner.rescanRegisteredFileAndWait(book.libraryId, bookId, file.id, file.absolutePath);
+      } catch (repairError) {
+        const errMsg = sanitizeLogValue(repairError instanceof Error ? repairError.message : String(repairError));
+        this.logger.warn(
+          `[${EMAIL_DELIVERY_REPAIR_EVENT}] [fail] bookId=${bookId} fileId=${file.id} durationMs=${Date.now() - startedAt} outcome=repair_error errorClass=${this.getErrorClass(repairError)} error="${errMsg}" - stale delivery source repair failed`,
+        );
+        throw error;
+      }
+
+      if (!repaired) {
+        this.logger.warn(
+          `[${EMAIL_DELIVERY_REPAIR_EVENT}] [fail] bookId=${bookId} fileId=${file.id} durationMs=${Date.now() - startedAt} outcome=repair_failed errorClass=StaleDeliverySourceException error="${sanitizeLogValue('single-file rescan did not repair record')}" - stale delivery source repair failed`,
+        );
+        throw error;
+      }
+
+      const reloaded = await this.bookReadRepository.findFileForBook(bookId, file.id);
+      if (!reloaded) {
+        this.logger.warn(
+          `[${EMAIL_DELIVERY_REPAIR_EVENT}] [fail] bookId=${bookId} fileId=${file.id} durationMs=${Date.now() - startedAt} outcome=file_not_found errorClass=StaleDeliverySourceException error="${sanitizeLogValue('reloaded file record not found')}" - stale delivery source repair failed`,
+        );
+        throw error;
+      }
+
+      // Never silently substitute changed book content or a moved path during recovery.
+      if ((file.fileHash && reloaded.fileHash && reloaded.fileHash !== file.fileHash) || reloaded.absolutePath !== file.absolutePath) {
+        this.logger.warn(
+          `[${EMAIL_DELIVERY_REPAIR_EVENT}] [fail] bookId=${bookId} fileId=${file.id} durationMs=${Date.now() - startedAt} outcome=content_changed errorClass=StaleDeliverySourceException error="${sanitizeLogValue('file content hash changed during repair')}" - stale delivery source repair rejected`,
+        );
+        throw error;
+      }
+
+      try {
+        const artifact = await this.artifacts!.prepare(reloaded, requestedVariant, expectedRevision);
+        this.logger.log(
+          `[${EMAIL_DELIVERY_REPAIR_EVENT}] [end] bookId=${bookId} fileId=${file.id} durationMs=${Date.now() - startedAt} outcome=repaired - stale delivery source repaired`,
+        );
+        return { artifact, file: reloaded };
+      } catch (retryError) {
+        const errMsg = sanitizeLogValue(retryError instanceof Error ? retryError.message : String(retryError));
+        this.logger.warn(
+          `[${EMAIL_DELIVERY_REPAIR_EVENT}] [fail] bookId=${bookId} fileId=${file.id} durationMs=${Date.now() - startedAt} outcome=retry_failed errorClass=${this.getErrorClass(retryError)} error="${errMsg}" - stale delivery source retry failed`,
+        );
+        throw retryError;
+      }
     }
   }
 
