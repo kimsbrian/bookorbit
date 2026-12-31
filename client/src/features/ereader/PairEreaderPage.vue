@@ -39,12 +39,12 @@ function handleGoToSettings() {
 </script>
 
 <template>
-  <div class="mx-auto flex w-full max-w-lg flex-col gap-5 px-4 py-8 sm:py-12">
-    <div class="flex items-start gap-3">
+  <div class="mx-auto flex w-full max-w-lg flex-col gap-6 px-4 py-6 sm:px-6 sm:py-12">
+    <div class="flex items-start gap-3.5">
       <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
         <BookOpen :size="20" />
       </div>
-      <div>
+      <div class="space-y-1">
         <h1 class="settings-heading">{{ t('ereader.pair.title') }}</h1>
         <p class="settings-subtitle">{{ t('ereader.pair.subtitle') }}</p>
       </div>
@@ -59,7 +59,7 @@ function handleGoToSettings() {
     </p>
 
     <div v-else-if="settings && !settings.enabled" class="settings-card">
-      <div class="space-y-4 px-4 py-4 md:px-5">
+      <div class="space-y-4 p-5 sm:p-6">
         <div class="flex items-start gap-3 text-sm text-foreground">
           <ShieldAlert :size="18" class="mt-0.5 shrink-0 text-muted-foreground" />
           <div class="space-y-1">
@@ -67,14 +67,14 @@ function handleGoToSettings() {
             <p class="settings-hint settings-prose">{{ t('ereader.pair.disabledDescription') }}</p>
           </div>
         </div>
-        <Button v-if="canManageSettings" variant="outline" size="sm" class="w-full" @click="handleGoToSettings">
+        <Button v-if="canManageSettings" variant="outline" size="lg" class="h-11 w-full" @click="handleGoToSettings">
           {{ t('ereader.pair.openSettings') }}
         </Button>
       </div>
     </div>
 
     <div v-else class="settings-card">
-      <div class="px-4 py-4 md:px-5">
+      <div class="p-5 sm:p-6">
         <EreaderPairCard :show-manage-link="true" @manage-devices="handleGoToSettings" />
       </div>
     </div>

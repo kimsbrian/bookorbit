@@ -248,7 +248,7 @@ function formatShortDate(iso: string | null): string {
         </div>
       </div>
       <div v-else class="settings-card">
-        <div class="px-4 py-4 md:px-5">
+        <div class="p-4 md:p-5">
           <EreaderPairCard @approved="handleDeviceApproved" />
         </div>
 
@@ -257,7 +257,11 @@ function formatShortDate(iso: string | null): string {
             <BookOpen :size="14" class="shrink-0" />
             <span>{{ t('settings.ereader.portalUrlLabel') }}</span>
           </div>
-          <input :value="portalUrl" readonly class="min-w-0 flex-1 truncate bg-transparent text-sm text-foreground outline-none select-all" />
+          <input
+            :value="portalUrl"
+            readonly
+            class="w-full min-w-0 truncate bg-transparent text-sm text-foreground outline-none select-all md:flex-1"
+          />
           <Button
             variant="outline"
             size="sm"
@@ -275,7 +279,7 @@ function formatShortDate(iso: string | null): string {
             <Link2 :size="14" class="shrink-0" />
             <span>{{ t('settings.ereader.pairUrlLabel') }}</span>
           </div>
-          <input :value="pairUrl" readonly class="min-w-0 flex-1 truncate bg-transparent text-sm text-foreground outline-none select-all" />
+          <input :value="pairUrl" readonly class="w-full min-w-0 truncate bg-transparent text-sm text-foreground outline-none select-all md:flex-1" />
           <Button
             variant="outline"
             size="sm"
