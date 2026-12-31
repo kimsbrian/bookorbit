@@ -54,6 +54,10 @@ export class UserService {
     return this.userRepo.findByEmail(email);
   }
 
+  findByEmailIgnoreCase(email: string) {
+    return this.userRepo.findByEmailIgnoreCase(email);
+  }
+
   findByOidcSubject(subject: string, issuer: string) {
     return this.userRepo.findByOidcSubject(subject, issuer);
   }
@@ -138,35 +142,35 @@ export class UserService {
   }
 
   async createUser(dto: CreateUserDto) {
-    this.authenticationPolicy.assertPasswordLoginEnabled();
-    const { resetToken, ...user } = await this.createManagedAccount(dto, false);
-    return { ...user, ...this.formatResetLink(resetToken!) };
+    const passwordLoginEnabled = this.authenticationPolicy.isPasswordLoginEnabled();
+    const { resetToken, ...user } = await this.createManagedAccount(dto, false, passwordLoginEnabled);
+    return resetToken ? { ...user, ...this.formatResetLink(resetToken) } : user;
   }
 
   async createSharedUser(dto: CreateSharedUserDto) {
-    const { id, name, username } = await this.createManagedAccount(dto, true);
+    const { id, name, username } = await this.createManagedAccount(dto, true, false);
     return { id, name, username };
   }
 
-  private async createManagedAccount(dto: CreateUserDto | CreateSharedUserDto, shared: boolean) {
+  private async createManagedAccount(dto: CreateUserDto | CreateSharedUserDto, shared: boolean, issuePasswordInvitation: boolean) {
     if (await this.userRepo.findByUsernameIgnoreCase(dto.username)) throw new ConflictException('Username already taken');
     if (dto.email && (await this.userRepo.findByEmail(dto.email))) throw new ConflictException('Email already in use');
     const libraryIds = await this.resolveNewUserLibraryIds(dto.libraryIds);
     await this.assertKnownLibraryIds(libraryIds);
-    const passwordHash = await hash(randomBytes(shared ? 32 : 16).toString('hex'), 12);
+    const passwordHash = await hash(randomBytes(shared || !issuePasswordInvitation ? 32 : 16).toString('hex'), 12);
     return this.userRepo.createManagedAccount(
       {
         username: dto.username,
         name: dto.name,
         email: dto.email ?? null,
         passwordHash,
-        isDefaultPassword: !shared,
+        isDefaultPassword: !shared && issuePasswordInvitation,
         provisioningMethod: shared ? 'shared' : 'local',
       },
       this.uniquePermissions(dto.permissionNames ?? []),
       libraryIds,
       dto.kindleEmail,
-      shared ? null : await this.appSettingsService.getInvitationLifetimeMinutes(),
+      !shared && issuePasswordInvitation ? await this.appSettingsService.getInvitationLifetimeMinutes() : null,
     );
   }
 

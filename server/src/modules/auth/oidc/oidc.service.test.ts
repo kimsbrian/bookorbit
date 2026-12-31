@@ -71,6 +71,7 @@ function makeService() {
   const userService = {
     findById: vi.fn(),
     findByUsernameExact: vi.fn(),
+    findByEmailIgnoreCase: vi.fn(),
     linkOidcIdentity: vi.fn(),
     findPasswordHashById: vi.fn(),
     createOidcUser: vi.fn(),
@@ -113,6 +114,7 @@ function makeService() {
     stateService,
     auditEvents,
     discovery,
+    tokenClient,
     tokenValidator,
     identityRepo,
     groupMapping,
@@ -217,6 +219,49 @@ describe('OidcService', () => {
       await expect(service.handleCallback(BASE_CALLBACK, {} as never)).rejects.toThrow(UnauthorizedException);
     });
 
+    it('consumes UserInfo claims when UserInfo sub matches the validated ID token sub', async () => {
+      const { service, discovery, tokenValidator, tokenClient, claimExtractor, identityRepo, userService, authService } = makeService();
+      discovery.getDiscoveryDoc.mockResolvedValue({
+        issuer: 'https://issuer.example',
+        authorizationEndpoint: 'https://issuer.example/auth',
+        tokenEndpoint: 'https://issuer.example/token',
+        jwksUri: 'https://issuer.example/jwks',
+        userinfoEndpoint: 'https://issuer.example/userinfo',
+      });
+      tokenValidator.validateIdToken.mockResolvedValue({ sub: 'sub-1' });
+      tokenClient.fetchUserInfo.mockResolvedValue({ sub: 'sub-1', name: 'UserInfo Name' });
+      const user = { id: 5, username: 'u1', active: true, permissions: [] };
+      identityRepo.findByProviderAndSubject.mockResolvedValue({ userId: 5 });
+      userService.findById.mockResolvedValue(user);
+      authService.issueTokensForUser.mockResolvedValue({ accessToken: 'at', user });
+
+      const result = await service.handleCallback(BASE_CALLBACK, {} as never);
+
+      expect(claimExtractor.extract).toHaveBeenCalledWith({ sub: 'sub-1' }, { sub: 'sub-1', name: 'UserInfo Name' }, PROVIDER.claimMapping);
+      expect(result).toMatchObject({ mode: 'login', accessToken: 'at' });
+    });
+
+    it.each([
+      ['mismatched UserInfo subject', { sub: 'sub-other', email: 'attacker@example.com' }],
+      ['missing UserInfo subject', { email: 'u1@example.com' }],
+      ['empty UserInfo subject', { sub: '', email: 'u1@example.com' }],
+    ])('rejects callback before consuming UserInfo claims when %s', async (_label, userInfoPayload) => {
+      const { service, discovery, tokenValidator, tokenClient, claimExtractor, authService } = makeService();
+      discovery.getDiscoveryDoc.mockResolvedValue({
+        issuer: 'https://issuer.example',
+        authorizationEndpoint: 'https://issuer.example/auth',
+        tokenEndpoint: 'https://issuer.example/token',
+        jwksUri: 'https://issuer.example/jwks',
+        userinfoEndpoint: 'https://issuer.example/userinfo',
+      });
+      tokenValidator.validateIdToken.mockResolvedValue({ sub: 'sub-1' });
+      tokenClient.fetchUserInfo.mockResolvedValue(userInfoPayload);
+
+      await expect(service.handleCallback(BASE_CALLBACK, {} as never)).rejects.toThrow(UnauthorizedException);
+      expect(claimExtractor.extract).not.toHaveBeenCalled();
+      expect(authService.issueTokensForUser).not.toHaveBeenCalled();
+    });
+
     it('returns login mode response for existing identity', async () => {
       const { service, identityRepo, userService, authService } = makeService();
       const user = { id: 5, username: 'u1', active: true, permissions: [] };
@@ -253,6 +298,280 @@ describe('OidcService', () => {
       identityRepo.findByProviderAndSubject.mockResolvedValue({ userId: 5 });
       userService.findById.mockResolvedValue({ id: 5, username: 'u1', active: false, permissions: [] });
       await expect(service.handleCallback(BASE_CALLBACK, {} as never)).rejects.toThrow(UnauthorizedException);
+    });
+
+    it('rejects an existing linked shared account before issuing tokens', async () => {
+      const { service, identityRepo, userService, authService } = makeService();
+      identityRepo.findByProviderAndSubject.mockResolvedValue({ userId: 9 });
+      userService.findById.mockResolvedValue({ id: 9, username: 'shared_reader', active: true, provisioningMethod: 'shared', permissions: [] });
+
+      await expect(service.handleCallback(BASE_CALLBACK, {} as never)).rejects.toThrow(UnauthorizedException);
+      expect(authService.issueTokensForUser).not.toHaveBeenCalled();
+    });
+
+    it('preserves existing provider + subject identity link for Google without email or username lookup', async () => {
+      const { service, providerService, discovery, tokenValidator, claimExtractor, identityRepo, userService, authService } = makeService();
+      providerService.findByIdOrFail.mockResolvedValue({
+        ...PROVIDER,
+        id: 2,
+        slug: 'google',
+        issuerUri: 'https://accounts.google.com',
+        autoProvision: { enabled: false, allowLocalLinking: false, defaultPermissionNames: [] },
+      });
+      discovery.getDiscoveryDoc.mockResolvedValue({
+        issuer: 'https://accounts.google.com',
+        authorizationEndpoint: 'https://accounts.google.com/o/oauth2/v2/auth',
+        tokenEndpoint: 'https://oauth2.googleapis.com/token',
+        jwksUri: 'https://www.googleapis.com/oauth2/v3/certs',
+      });
+      tokenValidator.validateIdToken.mockResolvedValue({ sub: 'google-sub-1', email: 'changed@gmail.com', email_verified: true });
+      claimExtractor.extract.mockReturnValue({
+        subject: 'google-sub-1',
+        username: 'changed@gmail.com',
+        name: 'Alice',
+        email: 'changed@gmail.com',
+        groups: [],
+      });
+      const existingUser = { id: 12, username: 'alice', email: 'original@gmail.com', active: true, provisioningMethod: 'local', permissions: [] };
+      identityRepo.findByProviderAndSubject.mockResolvedValue({ userId: 12 });
+      userService.findById.mockResolvedValue(existingUser);
+      authService.issueTokensForUser.mockResolvedValue({ accessToken: 'at', user: existingUser });
+
+      const result = await service.handleCallback(BASE_CALLBACK, {} as never);
+
+      expect(result).toMatchObject({ mode: 'login', accessToken: 'at' });
+      expect(userService.findByUsernameExact).not.toHaveBeenCalled();
+      expect(userService.findByEmailIgnoreCase).not.toHaveBeenCalled();
+    });
+
+    it('for Google, links ONLY by verified email case-insensitively and skips username matching even when email matches another account username', async () => {
+      const { service, providerService, discovery, tokenValidator, claimExtractor, identityRepo, userService, authService } = makeService();
+      providerService.findByIdOrFail.mockResolvedValue({
+        ...PROVIDER,
+        id: 2,
+        slug: 'google',
+        issuerUri: 'https://accounts.google.com',
+        autoProvision: { enabled: false, allowLocalLinking: true, defaultPermissionNames: [] },
+      });
+      discovery.getDiscoveryDoc.mockResolvedValue({
+        issuer: 'https://accounts.google.com',
+        authorizationEndpoint: 'https://accounts.google.com/o/oauth2/v2/auth',
+        tokenEndpoint: 'https://oauth2.googleapis.com/token',
+        jwksUri: 'https://www.googleapis.com/oauth2/v3/certs',
+      });
+      tokenValidator.validateIdToken.mockResolvedValue({
+        sub: 'google-sub-2',
+        email: 'Alice@Gmail.com',
+        email_verified: true,
+      });
+      claimExtractor.extract.mockReturnValue({
+        subject: 'google-sub-2',
+        username: 'Alice@Gmail.com',
+        name: 'Alice',
+        email: 'Alice@Gmail.com',
+        groups: [],
+      });
+
+      const usernameCollisionUser = {
+        id: 20,
+        username: 'Alice@Gmail.com',
+        email: 'someone-else@gmail.com',
+        active: true,
+        isSuperuser: false,
+        provisioningMethod: 'local',
+        permissions: [],
+      };
+      const emailMatchingUser = {
+        id: 21,
+        username: 'alice_local',
+        email: 'alice@gmail.com',
+        active: true,
+        isSuperuser: false,
+        provisioningMethod: 'local',
+        permissions: [],
+      };
+
+      userService.findByUsernameExact.mockResolvedValue(usernameCollisionUser);
+      userService.findByEmailIgnoreCase.mockResolvedValue(emailMatchingUser);
+      identityRepo.findByProviderAndSubject.mockResolvedValueOnce(null).mockResolvedValueOnce({ userId: 21 });
+      userService.findById.mockResolvedValue(emailMatchingUser);
+      authService.issueTokensForUser.mockResolvedValue({ accessToken: 'at-email', user: emailMatchingUser });
+
+      const result = await service.handleCallback(BASE_CALLBACK, {} as never);
+
+      expect(userService.findByUsernameExact).not.toHaveBeenCalled();
+      expect(userService.findByEmailIgnoreCase).toHaveBeenCalledWith('alice@gmail.com');
+      expect(identityRepo.create).toHaveBeenCalledWith({
+        userId: 21,
+        providerId: 2,
+        oidcSubject: 'google-sub-2',
+        oidcIssuer: 'https://accounts.google.com',
+      });
+      expect(userService.createOidcUser).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ mode: 'login', accessToken: 'at-email' });
+    });
+
+    it('links Google Workspace account when validated ID token has verified email and hosted domain (hd) claim', async () => {
+      const { service, providerService, discovery, tokenValidator, claimExtractor, identityRepo, userService, authService } = makeService();
+      providerService.findByIdOrFail.mockResolvedValue({
+        ...PROVIDER,
+        id: 2,
+        slug: 'google',
+        issuerUri: 'https://accounts.google.com',
+        autoProvision: { enabled: false, allowLocalLinking: true, defaultPermissionNames: [] },
+      });
+      discovery.getDiscoveryDoc.mockResolvedValue({
+        issuer: 'https://accounts.google.com',
+        authorizationEndpoint: 'https://accounts.google.com/o/oauth2/v2/auth',
+        tokenEndpoint: 'https://oauth2.googleapis.com/token',
+        jwksUri: 'https://www.googleapis.com/oauth2/v3/certs',
+      });
+      tokenValidator.validateIdToken.mockResolvedValue({
+        sub: 'google-sub-ws',
+        email: 'reader@company.org',
+        email_verified: true,
+        hd: 'company.org',
+      });
+      claimExtractor.extract.mockReturnValue({
+        subject: 'google-sub-ws',
+        username: 'reader@company.org',
+        name: 'Workspace Reader',
+        email: 'reader@company.org',
+        groups: [],
+      });
+      const workspaceUser = {
+        id: 22,
+        username: 'ws_reader',
+        email: 'reader@company.org',
+        active: true,
+        isSuperuser: false,
+        provisioningMethod: 'local',
+        permissions: [],
+      };
+      userService.findByEmailIgnoreCase.mockResolvedValue(workspaceUser);
+      identityRepo.findByProviderAndSubject.mockResolvedValueOnce(null).mockResolvedValueOnce({ userId: 22 });
+      userService.findById.mockResolvedValue(workspaceUser);
+      authService.issueTokensForUser.mockResolvedValue({ accessToken: 'at-ws', user: workspaceUser });
+
+      const result = await service.handleCallback(BASE_CALLBACK, {} as never);
+
+      expect(result).toMatchObject({ mode: 'login', accessToken: 'at-ws' });
+      expect(identityRepo.create).toHaveBeenCalledWith(expect.objectContaining({ userId: 22, oidcSubject: 'google-sub-ws' }));
+    });
+
+    it.each([
+      ['missing email claim', { sub: 'g-1', email_verified: true }],
+      ['email_verified false', { sub: 'g-2', email: 'alice@gmail.com', email_verified: false }],
+      ['email_verified missing', { sub: 'g-3', email: 'alice@gmail.com' }],
+      ['email_verified string instead of boolean', { sub: 'g-4', email: 'alice@gmail.com', email_verified: 'true' }],
+      ['non-Gmail email without hd claim', { sub: 'g-5', email: 'alice@external.org', email_verified: true }],
+    ])('rejects Google auto-linking when ID token has %s', async (_label, idTokenPayload) => {
+      const { service, providerService, discovery, tokenValidator, claimExtractor, identityRepo, userService } = makeService();
+      providerService.findByIdOrFail.mockResolvedValue({
+        ...PROVIDER,
+        id: 2,
+        slug: 'google',
+        issuerUri: 'https://accounts.google.com',
+        autoProvision: { enabled: false, allowLocalLinking: true, defaultPermissionNames: [] },
+      });
+      discovery.getDiscoveryDoc.mockResolvedValue({
+        issuer: 'https://accounts.google.com',
+        authorizationEndpoint: 'https://accounts.google.com/o/oauth2/v2/auth',
+        tokenEndpoint: 'https://oauth2.googleapis.com/token',
+        jwksUri: 'https://www.googleapis.com/oauth2/v3/certs',
+      });
+      tokenValidator.validateIdToken.mockResolvedValue(idTokenPayload);
+      claimExtractor.extract.mockReturnValue({
+        subject: idTokenPayload.sub,
+        username: 'alice@gmail.com',
+        name: 'Alice',
+        email: 'alice@gmail.com',
+        groups: [],
+      });
+
+      await expect(service.handleCallback(BASE_CALLBACK, {} as never)).rejects.toThrow(UnauthorizedException);
+      expect(userService.findByUsernameExact).not.toHaveBeenCalled();
+      expect(userService.findByEmailIgnoreCase).not.toHaveBeenCalled();
+      expect(identityRepo.create).not.toHaveBeenCalled();
+      expect(userService.createOidcUser).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['inactive account', { id: 30, username: 'inactive', email: 'a@gmail.com', active: false, isSuperuser: false, provisioningMethod: 'local' }],
+      ['shared account', { id: 31, username: 'shared', email: 'a@gmail.com', active: true, isSuperuser: false, provisioningMethod: 'shared' }],
+      ['superuser account', { id: 32, username: 'admin', email: 'a@gmail.com', active: true, isSuperuser: true, provisioningMethod: 'local' }],
+    ])('refuses to auto-link Google identity to %s', async (_label, candidate) => {
+      const { service, providerService, discovery, tokenValidator, claimExtractor, identityRepo, userService } = makeService();
+      providerService.findByIdOrFail.mockResolvedValue({
+        ...PROVIDER,
+        id: 2,
+        slug: 'google',
+        issuerUri: 'https://accounts.google.com',
+        autoProvision: { enabled: false, allowLocalLinking: true, defaultPermissionNames: [] },
+      });
+      discovery.getDiscoveryDoc.mockResolvedValue({
+        issuer: 'https://accounts.google.com',
+        authorizationEndpoint: 'https://accounts.google.com/o/oauth2/v2/auth',
+        tokenEndpoint: 'https://oauth2.googleapis.com/token',
+        jwksUri: 'https://www.googleapis.com/oauth2/v3/certs',
+      });
+      tokenValidator.validateIdToken.mockResolvedValue({ sub: 'g-ineligible', email: 'a@gmail.com', email_verified: true });
+      claimExtractor.extract.mockReturnValue({
+        subject: 'g-ineligible',
+        username: 'a@gmail.com',
+        name: 'A',
+        email: 'a@gmail.com',
+        groups: [],
+      });
+      userService.findByEmailIgnoreCase.mockResolvedValue(candidate);
+
+      await expect(service.handleCallback(BASE_CALLBACK, {} as never)).rejects.toThrow(UnauthorizedException);
+      expect(identityRepo.create).not.toHaveBeenCalled();
+    });
+
+    it('preserves username-based auto-linking for non-Google providers while skipping shared accounts', async () => {
+      const { service, providerService, identityRepo, userService, authService } = makeService();
+      providerService.findByIdOrFail.mockResolvedValue({
+        ...PROVIDER,
+        autoProvision: { enabled: false, allowLocalLinking: true, defaultPermissionNames: [] },
+      });
+      const localUser = {
+        id: 40,
+        username: 'u1',
+        email: 'u1@example.com',
+        active: true,
+        isSuperuser: false,
+        provisioningMethod: 'local',
+        permissions: [],
+      };
+      userService.findByUsernameExact.mockResolvedValue(localUser);
+      identityRepo.findByProviderAndSubject.mockResolvedValueOnce(null).mockResolvedValueOnce({ userId: 40 });
+      userService.findById.mockResolvedValue(localUser);
+      authService.issueTokensForUser.mockResolvedValue({ accessToken: 'at-kc', user: localUser });
+
+      const result = await service.handleCallback(BASE_CALLBACK, {} as never);
+
+      expect(userService.findByUsernameExact).toHaveBeenCalledWith('u1');
+      expect(userService.findByEmailIgnoreCase).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ mode: 'login', accessToken: 'at-kc' });
+    });
+
+    it('does not auto-link a shared account on non-Google providers', async () => {
+      const { service, providerService, identityRepo, userService } = makeService();
+      providerService.findByIdOrFail.mockResolvedValue({
+        ...PROVIDER,
+        autoProvision: { enabled: false, allowLocalLinking: true, defaultPermissionNames: [] },
+      });
+      userService.findByUsernameExact.mockResolvedValue({
+        id: 41,
+        username: 'u1',
+        active: true,
+        isSuperuser: false,
+        provisioningMethod: 'shared',
+      });
+
+      await expect(service.handleCallback(BASE_CALLBACK, {} as never)).rejects.toThrow(UnauthorizedException);
+      expect(identityRepo.create).not.toHaveBeenCalled();
     });
   });
 

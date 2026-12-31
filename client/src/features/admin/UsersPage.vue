@@ -376,7 +376,7 @@ async function saveDefaultLibraryAccess() {
       <p class="hidden text-sm text-muted-foreground lg:block">{{ pageSubtitle }}</p>
       <Button size="sm" type="button" :disabled="!startingPermissions" @click="openCreate">
         <UserPlus :size="14" aria-hidden="true" />
-        {{ passwordLoginEnabled ? t('adminFeature.usersPage.createUser') : t('adminFeature.userForm.createSharedAccount') }}
+        {{ t('adminFeature.usersPage.createUser') }}
       </Button>
     </Teleport>
 

@@ -637,6 +637,10 @@ export class UserRepository {
     return this.db.query.users.findFirst({ where: eq(schema.users.email, email) });
   }
 
+  async findByEmailIgnoreCase(email: string) {
+    return this.db.query.users.findFirst({ where: sql`lower(${schema.users.email}) = lower(${email})` });
+  }
+
   async generateResetToken(userId: number, lifetimeFor?: (target: ResetTokenTarget) => number) {
     return this.db.transaction(async (tx) => {
       // Serialize reissues with password setup and role changes before choosing the link lifetime.
