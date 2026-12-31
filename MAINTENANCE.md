@@ -62,6 +62,19 @@ Clean git merges are not sufficient. Review the upstream diff semantically again
 - **`CUST-03` (Prevent shared accounts from OIDC loops)**: Check `OidcService`, `AuthService.canActNow()`, `MagicLinkService`, and client auth guards for any new paths that could link or authenticate `shared` accounts via OIDC.
 - **`CUST-04` (Invite-only access)**: Verify `autoProvision.enabled = false` still rejects unlinked/unknown users and never creates accounts.
 - **`CUST-05` (Preserve existing identities and data)**: Verify `oidc_identities` lookup still runs first and existing user data/links remain untouched.
+- **`CUST-06` (GHCR fork publishing & metadata)**: Verify `Dockerfile` keeps `org.opencontainers.image.source="https://github.com/kimsbrian/bookorbit"` and `.github/workflows/container-image.yml` keeps `update_main=true` for both `workflow_run` and `workflow_dispatch` on `main`.
+- **`CUST-07` (GitHub Actions workflow hygiene)**:
+  - Ensure the intentionally deleted upstream-only workflows remain deleted and are never blindly restored during merges:
+    - `.github/workflows/labeler.yml`
+    - `.github/workflows/release.yml`
+    - `.github/workflows/crowdin-branch-cleanup.yml`
+    - `.github/workflows/crowdin-source-sync.yml`
+    - `.github/workflows/crowdin-translations.yml`
+    - `.github/workflows/repo-charts.yml`
+    - `.github/workflows/stale-prs.yml`
+    - `.github/workflows/stale.yml`
+  - Review any newly introduced upstream workflow files under `.github/workflows/` for relevance to personal Unraid deployment before adopting them; do not blindly enable upstream community, Crowdin, or release automation.
+  - Preserve upstream improvements to the retained workflows (`ci.yml`, `container-image.yml`, `e2e.yml`, `e2e-runner.yml`) where compatible with our deployment model, while keeping the scheduled nightly `cron` trigger removed from `ci.yml`.
 - **Schema check**: Confirm this fork still introduces no custom Drizzle schema diffs or migrations that could collide with upstream migrations.
 
 ### 4. Evaluate Upstream Replacement Opportunities
@@ -101,18 +114,16 @@ Run targeted regression tests covering all custom behaviors, plus workspace chec
 - Wait for CI checks and **manual approval** before merging.
 - Delete the temporary update branch after merge.
 
-## Container Publishing Roadmap (Unraid Deployment)
+## Container Publishing (Unraid Deployment)
 
-> Status: Planned. Do not modify GitHub Actions workflows or enable automated publishing until customizations are implemented and verified.
-
-Once the fork customizations are implemented and tested:
-
-- Target container image: `ghcr.io/kimsbrian/bookorbit:stable`
-- Intended release cadence: build and publish only from approved `main` commits corresponding to reviewed upstream releases (plus explicit fork hotfixes), rather than on every intermediate commit.
-- Unraid deployment will pull `ghcr.io/kimsbrian/bookorbit:stable` (with optional version-pinned tags such as `vX.Y.Z-fork.N` for deterministic rollback).
+- Container images are published to GHCR via the retained `.github/workflows/container-image.yml` workflow using the built-in `GITHUB_TOKEN` (no additional secrets required).
+- Published tags:
+  - `ghcr.io/kimsbrian/bookorbit:main` (updated automatically after successful `CI` on `main` and on manual `workflow_dispatch` builds from `main`).
+  - `ghcr.io/kimsbrian/bookorbit:sha-<12-char-sha>` (immutable multi-arch `linux/amd64` + `linux/arm64` rollback tags).
+- `Dockerfile` sets `org.opencontainers.image.source="https://github.com/kimsbrian/bookorbit"` so GHCR associates packages with this fork.
 
 ## Operational Safety and Rollback
 
 - Always back up the PostgreSQL database on Unraid before deploying an upstream release that includes new Drizzle migrations.
-- Keep the previous known-good container image digest/tag recorded so Unraid can roll back quickly if an issue appears after deployment.
+- Keep the previous known-good container image `sha-<short>` tag or digest recorded so Unraid can roll back quickly if an issue appears after deployment.
 - Keep fork customizations minimal and decoupled from upstream schema changes so rolling back or switching back to upstream remains straightforward.
