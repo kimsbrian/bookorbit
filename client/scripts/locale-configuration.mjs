@@ -59,29 +59,43 @@ function assertExactList(label, actual, expected) {
   throw new Error(`${label} must match the supported target locales: expected ${expected.join(', ')}, found ${actual.join(', ')}`)
 }
 
+const defaultCrowdinWorkflowPath = path.join(repositoryRoot, '.github/workflows/crowdin-translations.yml')
+
 export function validateCrowdinTargetConfiguration({ crowdinLanguageIds, workflowCatalogPaths, classifierCatalogPaths }) {
   assertExactList(
     'crowdin.yml export_languages',
     crowdinLanguageIds,
     TARGET_CATALOGS.map(({ languageId }) => languageId),
   )
-  assertExactList('Crowdin workflow add-paths', workflowCatalogPaths, expectedCatalogPaths)
+  if (workflowCatalogPaths !== undefined) {
+    assertExactList('Crowdin workflow add-paths', workflowCatalogPaths, expectedCatalogPaths)
+  }
   assertExactList('Crowdin PR classifier allowed_paths', classifierCatalogPaths, expectedCatalogPaths)
+}
+
+async function readOptionalDefaultWorkflow(workflowPath, allowMissing) {
+  try {
+    return await readFile(workflowPath, 'utf8')
+  } catch (error) {
+    if (allowMissing && error?.code === 'ENOENT') return null
+    throw error
+  }
 }
 
 export async function assertCrowdinTargetConfiguration({
   crowdinConfigPath = path.join(repositoryRoot, 'crowdin.yml'),
-  workflowPath = path.join(repositoryRoot, '.github/workflows/crowdin-translations.yml'),
+  workflowPath = defaultCrowdinWorkflowPath,
   classifierPath = path.join(repositoryRoot, 'scripts/classify-crowdin-pr.sh'),
 } = {}) {
+  const allowMissingWorkflow = path.resolve(workflowPath) === path.resolve(defaultCrowdinWorkflowPath)
   const [crowdinConfig, workflow, classifier] = await Promise.all([
     readFile(crowdinConfigPath, 'utf8'),
-    readFile(workflowPath, 'utf8'),
+    readOptionalDefaultWorkflow(workflowPath, allowMissingWorkflow),
     readFile(classifierPath, 'utf8'),
   ])
   validateCrowdinTargetConfiguration({
     crowdinLanguageIds: parseCrowdinLanguageIds(crowdinConfig),
-    workflowCatalogPaths: parseWorkflowCatalogPaths(workflow),
+    workflowCatalogPaths: workflow === null ? undefined : parseWorkflowCatalogPaths(workflow),
     classifierCatalogPaths: parseClassifierCatalogPaths(classifier),
   })
 }
