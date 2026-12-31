@@ -699,7 +699,6 @@ export class OidcRelayService {
   private renderConfirmationPage(reply: FastifyReply, params: { confirmToken: string; providerDisplayName: string }): void {
     const host = escapeHtml(this.appOriginHost);
     const providerName = escapeHtml(params.providerDisplayName);
-    const scheme = escapeHtml(`${this.nativeRedirectScheme}://`);
     const token = escapeHtml(params.confirmToken);
     const confirmAction = escapeHtml(`${this.appBasePath}/api/v1/auth/oidc/relay/confirm`);
     const csp = [
@@ -710,138 +709,247 @@ export class OidcRelayService {
       `form-action 'self' ${this.nativeRedirectScheme}:`,
     ].join('; ');
 
-    reply.status(200).header('Content-Type', 'text/html; charset=utf-8').header('Content-Security-Policy', csp).send(`<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="referrer" content="no-referrer">
-  <title>Authorize Mobile Sign-In - BookOrbit</title>
-  <style>
-    :root { color-scheme: light dark; }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      min-height: 100vh;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 1.25rem;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: #f6f6f7;
-      color: #18181b;
-    }
-    @media (prefers-color-scheme: dark) {
-      body { background: #121214; color: #f4f4f5; }
-      .card { background: #1c1c20; border-color: #2e2e36; }
-      .muted { color: #a1a1aa; }
-      .notice { background: #27272e; border-color: #3a3a45; }
-      .btn-secondary { background: transparent; color: #e4e4e7; border-color: #3f3f46; }
-    }
-    .card {
-      width: 100%;
-      max-width: 26rem;
-      background: #ffffff;
-      border: 1px solid #e4e4e7;
-      border-radius: 0.75rem;
-      padding: 1.5rem;
-      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.06);
-    }
-    h1 { margin: 0 0 0.5rem; font-size: 1.25rem; line-height: 1.3; }
-    p { margin: 0 0 1rem; font-size: 0.95rem; line-height: 1.5; }
-    .muted { color: #52525b; }
-    .notice {
-      background: #f4f4f5;
-      border: 1px solid #e4e4e7;
-      border-radius: 0.5rem;
-      padding: 0.75rem;
-      font-size: 0.85rem;
-      margin-bottom: 1.25rem;
-    }
-    .actions { display: flex; flex-direction: column; gap: 0.625rem; }
-    button {
-      width: 100%;
-      padding: 0.75rem 1rem;
-      font-size: 0.95rem;
-      font-weight: 600;
-      border-radius: 0.5rem;
-      border: 1px solid transparent;
-      cursor: pointer;
-    }
-    .btn-primary { background: #2563eb; color: #ffffff; }
-    .btn-primary:hover { background: #1d4ed8; }
-    .btn-secondary { background: #ffffff; color: #27272a; border-color: #d4d4d8; }
-    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.85em; }
-  </style>
-</head>
-<body>
-  <main class="card">
-    <h1>Authorize Mobile Sign-In</h1>
-    <p class="muted">
-      You signed in with <strong>${providerName}</strong> for BookOrbit at <code>${host}</code>.
-    </p>
-    <div class="notice">
-      A mobile app on this device requested access using the custom callback <code>${scheme}</code>.
-      BookOrbit cannot verify which installed app registered this callback. Only continue if you just started signing in from an app you trust.
+    const body = `
+    <div class="badge badge-success">
+      <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+        <circle cx="8" cy="8" r="7" stroke="currentColor" stroke-width="1.5"/>
+        <path d="M5 8.2 7 10.2 11.2 6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <span>Signed in with ${providerName}</span>
     </div>
+    <h1>Finish Signing In</h1>
+    <p class="subtitle">
+      Tap below to return to your mobile app and connect to <strong>${host}</strong>.
+    </p>
     <form method="POST" action="${confirmAction}" class="actions">
       <input type="hidden" name="token" value="${token}">
-      <button type="submit" name="decision" value="approve" class="btn-primary">Continue to Mobile App</button>
+      <button type="submit" name="decision" value="approve" class="btn-primary">
+        <span>Continue to App</span>
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true">
+          <path d="M3.5 8h9m0 0-3.5-3.5M12.5 8 9 11.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </button>
       <button type="submit" name="decision" value="deny" class="btn-secondary">Cancel</button>
     </form>
-  </main>
-</body>
-</html>`);
+    <p class="footnote">
+      Only continue if you just started signing in from an app on this device.
+    </p>`;
+
+    reply
+      .status(200)
+      .header('Content-Type', 'text/html; charset=utf-8')
+      .header('Content-Security-Policy', csp)
+      .send(this.renderRelayPageShell('Authorize Mobile Sign-In - BookOrbit', body));
   }
 
   private renderErrorPage(reply: FastifyReply, statusCode: number, message: string): void {
     const safeMessage = escapeHtml(message);
+    const body = `
+    <div class="badge badge-error">
+      <svg viewBox="0 0 16 16" width="14" height="14" fill="none" aria-hidden="true">
+        <circle cx="8" cy="8" r="7" stroke="currentColor" stroke-width="1.5"/>
+        <path d="M8 4.8v3.7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+        <circle cx="8" cy="11.3" r="0.9" fill="currentColor"/>
+      </svg>
+      <span>Sign-in interrupted</span>
+    </div>
+    <h1>Unable to Sign In</h1>
+    <p class="subtitle">${safeMessage}</p>
+    <p class="footnote">Close this window and try signing in again from your mobile app.</p>`;
+
     reply
       .status(statusCode)
       .header('Content-Type', 'text/html; charset=utf-8')
       .header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'")
-      .send(`<!DOCTYPE html>
+      .send(this.renderRelayPageShell('Sign-In Failed - BookOrbit', body));
+  }
+
+  private renderRelayPageShell(title: string, cardBody: string): string {
+    return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="referrer" content="no-referrer">
-  <title>Sign-In Failed - BookOrbit</title>
+  <title>${escapeHtml(title)}</title>
   <style>
-    :root { color-scheme: light dark; }
+    :root {
+      color-scheme: light dark;
+      --bg: #f4f6f5;
+      --bg-glow: rgba(16, 185, 129, 0.11);
+      --card: #ffffff;
+      --card-border: rgba(15, 23, 42, 0.09);
+      --card-shadow: 0 12px 32px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.04);
+      --text: #111815;
+      --muted: #52605b;
+      --accent: #059669;
+      --accent-hover: #047857;
+      --accent-fg: #ffffff;
+      --accent-soft: rgba(5, 150, 105, 0.1);
+      --accent-soft-text: #047857;
+      --error-soft: rgba(220, 38, 38, 0.1);
+      --error-text: #b91c1c;
+      --btn-sec-bg: transparent;
+      --btn-sec-hover: rgba(15, 23, 42, 0.04);
+      --btn-sec-border: rgba(15, 23, 42, 0.16);
+      --btn-sec-text: #27322e;
+      --focus: rgba(16, 185, 129, 0.45);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0c100f;
+        --bg-glow: rgba(16, 185, 129, 0.16);
+        --card: #141a18;
+        --card-border: rgba(255, 255, 255, 0.09);
+        --card-shadow: 0 20px 48px rgba(0, 0, 0, 0.48), 0 1px 0 rgba(255, 255, 255, 0.04) inset;
+        --text: #f1f5f3;
+        --muted: #9aa9a3;
+        --accent: #10b981;
+        --accent-hover: #34d399;
+        --accent-fg: #052016;
+        --accent-soft: rgba(16, 185, 129, 0.14);
+        --accent-soft-text: #6ee7b7;
+        --error-soft: rgba(248, 113, 113, 0.14);
+        --error-text: #fca5a5;
+        --btn-sec-bg: rgba(255, 255, 255, 0.02);
+        --btn-sec-hover: rgba(255, 255, 255, 0.07);
+        --btn-sec-border: rgba(255, 255, 255, 0.14);
+        --btn-sec-text: #dbe4e0;
+        --focus: rgba(52, 211, 153, 0.5);
+      }
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
     body {
       margin: 0;
       min-height: 100vh;
+      min-height: 100dvh;
       display: flex;
       align-items: center;
       justify-content: center;
-      padding: 1.25rem;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: #f6f6f7;
-      color: #18181b;
-    }
-    @media (prefers-color-scheme: dark) {
-      body { background: #121214; color: #f4f4f5; }
-      .card { background: #1c1c20; border-color: #2e2e36; }
+      padding: max(1rem, env(safe-area-inset-top)) 1rem max(1rem, env(safe-area-inset-bottom));
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+      background-color: var(--bg);
+      background-image: radial-gradient(ellipse 80% 45% at 50% -8%, var(--bg-glow), transparent 75%);
+      color: var(--text);
+      -webkit-font-smoothing: antialiased;
     }
     .card {
       width: 100%;
-      max-width: 26rem;
-      background: #ffffff;
-      border: 1px solid #e4e4e7;
-      border-radius: 0.75rem;
-      padding: 1.5rem;
+      max-width: 24rem;
+      background: var(--card);
+      border: 1px solid var(--card-border);
+      border-radius: 1.125rem;
+      padding: 1.75rem 1.5rem 1.5rem;
+      box-shadow: var(--card-shadow);
     }
-    h1 { margin: 0 0 0.5rem; font-size: 1.2rem; }
-    p { margin: 0; font-size: 0.95rem; line-height: 1.5; }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      margin-bottom: 1.375rem;
+    }
+    .brand-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .brand-name {
+      font-size: 1.05rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--text);
+    }
+    .brand-name span { color: var(--accent); }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.375rem;
+      padding: 0.3125rem 0.625rem;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      margin-bottom: 0.875rem;
+    }
+    .badge-success { background: var(--accent-soft); color: var(--accent-soft-text); }
+    .badge-error { background: var(--error-soft); color: var(--error-text); }
+    h1 {
+      margin: 0 0 0.5rem;
+      font-size: 1.35rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      line-height: 1.25;
+    }
+    .subtitle {
+      margin: 0 0 1.5rem;
+      font-size: 0.94rem;
+      line-height: 1.55;
+      color: var(--muted);
+    }
+    .subtitle strong {
+      color: var(--text);
+      font-weight: 600;
+    }
+    .actions { display: flex; flex-direction: column; gap: 0.625rem; }
+    button {
+      width: 100%;
+      min-height: 48px;
+      padding: 0.75rem 1rem;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.5rem;
+      font-family: inherit;
+      font-size: 0.95rem;
+      font-weight: 600;
+      border-radius: 0.75rem;
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: background-color 140ms ease, transform 80ms ease, border-color 140ms ease;
+    }
+    button:active { transform: scale(0.99); }
+    button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+    .btn-primary {
+      background: var(--accent);
+      color: var(--accent-fg);
+      box-shadow: 0 4px 14px rgba(5, 150, 105, 0.24);
+    }
+    .btn-primary:hover { background: var(--accent-hover); }
+    .btn-secondary {
+      min-height: 44px;
+      background: var(--btn-sec-bg);
+      color: var(--btn-sec-text);
+      border-color: var(--btn-sec-border);
+    }
+    .btn-secondary:hover { background: var(--btn-sec-hover); }
+    .footnote {
+      margin: 1rem 0 0;
+      font-size: 0.78rem;
+      line-height: 1.45;
+      color: var(--muted);
+      text-align: center;
+    }
   </style>
 </head>
 <body>
   <main class="card">
-    <h1>Unable to Complete Sign-In</h1>
-    <p>${safeMessage}</p>
+    <div class="brand">
+      <span class="brand-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none">
+          <circle cx="12" cy="12" r="3.2" fill="currentColor"/>
+          <ellipse cx="12" cy="12" rx="9.5" ry="4.2" transform="rotate(-28 12 12)" stroke="currentColor" stroke-width="1.8"/>
+        </svg>
+      </span>
+      <span class="brand-name">Book<span>Orbit</span></span>
+    </div>${cardBody}
   </main>
 </body>
-</html>`);
+</html>`;
   }
 }
