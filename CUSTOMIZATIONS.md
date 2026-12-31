@@ -20,6 +20,8 @@ This document is the source of truth for every intentional deviation from upstre
 | `CUST-03` | Prevent shared accounts from entering OIDC login loops                         | Implemented | None           | `server/src/modules/auth/oidc/oidc.service.ts`                                                                                                                                               |
 | `CUST-04` | Preserve invite-only access with auto-provisioning disabled                    | Enforced    | None           | `server/src/modules/auth/oidc/oidc.service.ts`, `server/src/modules/auth/auth.service.ts`                                                                                                    |
 | `CUST-05` | Preserve existing linked identities and user data                              | Enforced    | None           | `server/src/modules/auth/oidc/oidc.service.ts`, `server/src/modules/user/oidc-identity.repository.ts`                                                                                        |
+| `CUST-06` | Publish fork Docker images to GHCR (`main` + `sha-*`) with fork OCI source     | Implemented | None           | `.github/workflows/container-image.yml`, `Dockerfile`                                                                                                                                        |
+| `CUST-07` | Remove upstream-only GitHub Actions workflows and nightly scheduled CI         | Implemented | None           | `.github/workflows/ci.yml`, deleted upstream-only workflow files                                                                                                                             |
 
 ---
 
@@ -143,3 +145,41 @@ This document is the source of truth for every intentional deviation from upstre
 **Regression tests:**
 
 - `server/src/modules/auth/oidc/oidc.service.test.ts`: verifies existing `(providerId, subject)` links for Google sign in directly without invoking `findByUsernameExact` or `findByEmailIgnoreCase`.
+
+---
+
+### CUST-06: GHCR Fork Publishing and Image Source Metadata
+
+**Implemented fork behavior:**
+
+- `.github/workflows/container-image.yml` sets `update_main=true` for both `workflow_run` (after successful `CI` on `main`) and manual `workflow_dispatch` runs from `main`, publishing both `ghcr.io/kimsbrian/bookorbit:main` and `ghcr.io/kimsbrian/bookorbit:sha-<12-char-sha>` using the built-in `GITHUB_TOKEN`.
+- `Dockerfile` sets `org.opencontainers.image.source="https://github.com/kimsbrian/bookorbit"` so GHCR associates published packages with this fork.
+
+---
+
+### CUST-07: GitHub Actions Workflow Cleanup
+
+**Implemented fork behavior:**
+
+- Removed 8 upstream-only community, Crowdin, chart, and release workflows that are not applicable to this personal fork:
+  - `.github/workflows/labeler.yml`
+  - `.github/workflows/release.yml`
+  - `.github/workflows/crowdin-branch-cleanup.yml`
+  - `.github/workflows/crowdin-source-sync.yml`
+  - `.github/workflows/crowdin-translations.yml`
+  - `.github/workflows/repo-charts.yml`
+  - `.github/workflows/stale-prs.yml`
+  - `.github/workflows/stale.yml`
+- Retained the 4 core workflows:
+  - `.github/workflows/ci.yml`
+  - `.github/workflows/container-image.yml`
+  - `.github/workflows/e2e.yml`
+  - `.github/workflows/e2e-runner.yml`
+- Removed the scheduled nightly `cron` trigger from `.github/workflows/ci.yml`, keeping `push` (`main`), `pull_request` (`main`), and `workflow_dispatch` triggers.
+- Application localization, translations, and locale catalogs are completely untouched.
+
+**Upstream merge policy:**
+
+- Preserve these workflow deletions across upstream merges; do not blindly restore deleted upstream automation.
+- Review any newly introduced upstream workflow files for relevance to personal Unraid deployment before adopting them.
+- Adopt upstream improvements to the 4 retained workflows where compatible with our deployment model.
