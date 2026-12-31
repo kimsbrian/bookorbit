@@ -545,18 +545,24 @@ describe('DashboardWidgetService', () => {
 
   describe('getYearProjection', () => {
     it('returns projection data', async () => {
-      const { service, widgetRepo, libraryService } = makeService();
-      libraryService.findAccessibleLibraryIds.mockResolvedValue([1]);
-      widgetRepo.getYearProjectionData.mockResolvedValue({
-        booksCompletedYtd: 10,
-        pagesReadLast30Days: 900,
-        hoursReadLast30Days: 30,
-        booksCompletedLast30Days: 3,
-      });
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-06-15T12:00:00Z'));
+      try {
+        const { service, widgetRepo, libraryService } = makeService();
+        libraryService.findAccessibleLibraryIds.mockResolvedValue([1]);
+        widgetRepo.getYearProjectionData.mockResolvedValue({
+          booksCompletedYtd: 10,
+          pagesReadLast30Days: 900,
+          hoursReadLast30Days: 30,
+          booksCompletedLast30Days: 3,
+        });
 
-      const result = await service.getYearProjection(makeUser());
-      expect(result.projectedBooks).toBeGreaterThanOrEqual(10);
-      expect(result.daysRemaining).toBeGreaterThan(0);
+        const result = await service.getYearProjection(makeUser());
+        expect(result.projectedBooks).toBeGreaterThanOrEqual(10);
+        expect(result.daysRemaining).toBeGreaterThan(0);
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 

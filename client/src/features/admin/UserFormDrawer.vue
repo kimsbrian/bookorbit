@@ -122,8 +122,8 @@ const avatarInitial = computed(() => (name.value || username.value || '?').trim(
 
 const signInMethod = computed(() => {
   const method = props.user?.provisioningMethod ?? 'local'
-  if (method === 'oidc') return t('adminFeature.userForm.signInMethods.oidc')
   if (method === 'shared') return t('adminFeature.userForm.signInMethods.shared')
+  if (props.passwordLoginEnabled === false || method === 'oidc') return t('adminFeature.userForm.signInMethods.oidc')
   return t('adminFeature.userForm.signInMethods.password')
 })
 
