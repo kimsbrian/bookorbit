@@ -35,6 +35,7 @@ import {
   BOOK_DOCK_MANAGED_SETTING_KEYS,
   DEFAULT_LIBRARY_ACCESS_CONFIG,
   DEFAULT_OIDC_CONFIG,
+  EREADER_MANAGED_SETTING_KEYS,
   MAX_API_KEY_LIFETIME_CAP_DAYS,
   MAX_AUDIT_RETENTION_DAYS,
   type OidcFullConfig,
@@ -145,6 +146,9 @@ export class AppSettingsService {
     }
     if (API_KEY_MANAGED_SETTING_KEYS.includes(key)) {
       throw new BadRequestException(`Setting '${key}' is managed by the API key settings endpoint and cannot be written here`);
+    }
+    if (EREADER_MANAGED_SETTING_KEYS.includes(key)) {
+      throw new BadRequestException(`Setting '${key}' is managed by the e-reader portal settings endpoint and cannot be written here`);
     }
     if (key.startsWith(AI_MANAGED_SETTING_PREFIX)) {
       throw new BadRequestException(`Setting '${key}' is managed by the AI settings endpoints and cannot be written here`);

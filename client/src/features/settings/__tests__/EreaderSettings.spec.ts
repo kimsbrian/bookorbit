@@ -1,0 +1,140 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+import EreaderSettings from '@/features/settings/EreaderSettings.vue'
+
+const apiMock = vi.fn()
+const pushMock = vi.fn()
+const permissionsSet = new Set<string>()
+
+vi.mock('@/lib/api', () => ({
+  api: (...args: unknown[]) => apiMock(...args),
+}))
+
+vi.mock('vue-router', () => ({
+  useRouter: () => ({ push: pushMock }),
+}))
+
+vi.mock('@/features/auth/composables/usePermissions', () => ({
+  usePermissions: () => ({
+    hasPermission: (perm: string) => permissionsSet.has(perm),
+  }),
+}))
+
+vi.mock('vue-sonner', () => ({
+  toast: { success: vi.fn(), error: vi.fn() },
+}))
+
+function jsonResponse(body: unknown, ok = true) {
+  return Promise.resolve({
+    ok,
+    json: () => Promise.resolve(body),
+  })
+}
+
+describe('EreaderSettings.vue', () => {
+  beforeEach(() => {
+    apiMock.mockReset()
+    pushMock.mockReset()
+    permissionsSet.clear()
+  })
+
+  it('hides admin toggle and session lifetime for non-admin users while showing paired devices', async () => {
+    apiMock.mockImplementation((url: string) => {
+      if (url === '/api/v1/ereader-portal/settings') {
+        return jsonResponse({
+          enabled: true,
+          sessionDays: 90,
+          portalUrl: 'https://books.example.com/ereader',
+          pairUrl: 'https://books.example.com/pair',
+        })
+      }
+      if (url === '/api/v1/ereader-portal/devices') {
+        return jsonResponse([
+          {
+            id: 5,
+            userId: 10,
+            name: 'Kindle Paperwhite',
+            userAgentHint: 'Kindle E-Reader',
+            createdAt: '2026-01-01T00:00:00.000Z',
+            lastUsedAt: null,
+            expiresAt: '2026-04-01T00:00:00.000Z',
+          },
+        ])
+      }
+      return jsonResponse({})
+    })
+
+    const wrapper = mount(EreaderSettings)
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="ereader-enabled-toggle"]').exists()).toBe(false)
+    expect(wrapper.find('#ereader-code-input').exists()).toBe(true)
+    expect(wrapper.text()).toContain('Kindle Paperwhite')
+    expect(wrapper.text()).toContain('https://books.example.com/ereader')
+  })
+
+  it('allows administrators to toggle the portal on and revoke paired devices', async () => {
+    permissionsSet.add('manage_app_settings')
+    permissionsSet.add('manage_users')
+
+    apiMock.mockImplementation((url: string, options?: { method?: string; body?: string }) => {
+      if (url === '/api/v1/ereader-portal/settings' && !options?.method) {
+        return jsonResponse({
+          enabled: false,
+          sessionDays: 90,
+          portalUrl: 'https://books.example.com/ereader',
+          pairUrl: 'https://books.example.com/pair',
+        })
+      }
+      if (url === '/api/v1/ereader-portal/settings' && options?.method === 'PATCH') {
+        const parsed = JSON.parse(options.body ?? '{}')
+        return jsonResponse({
+          enabled: parsed.enabled ?? true,
+          sessionDays: parsed.sessionDays ?? 90,
+          portalUrl: 'https://books.example.com/ereader',
+          pairUrl: 'https://books.example.com/pair',
+        })
+      }
+      if (url === '/api/v1/ereader-portal/devices') {
+        return jsonResponse([
+          {
+            id: 8,
+            userId: 1,
+            name: 'Kobo Clara',
+            userAgentHint: 'Kobo E-Reader',
+            createdAt: '2026-01-01T00:00:00.000Z',
+            lastUsedAt: '2026-01-05T00:00:00.000Z',
+            expiresAt: '2026-04-01T00:00:00.000Z',
+          },
+        ])
+      }
+      if (url === '/api/v1/ereader-portal/devices/8' && options?.method === 'DELETE') {
+        return jsonResponse({ revoked: true, id: 8 })
+      }
+      return jsonResponse({})
+    })
+
+    const wrapper = mount(EreaderSettings)
+    await flushPromises()
+
+    const toggle = wrapper.get('[data-testid="ereader-enabled-toggle"]')
+    expect(toggle.attributes('aria-checked')).toBe('false')
+    await toggle.trigger('click')
+    await flushPromises()
+
+    expect(apiMock).toHaveBeenCalledWith(
+      '/api/v1/ereader-portal/settings',
+      expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ enabled: true }) }),
+    )
+    expect(toggle.attributes('aria-checked')).toBe('true')
+
+    const revokeButton = wrapper.findAll('button').find((btn) => btn.text().includes('Revoke'))
+    expect(revokeButton).toBeTruthy()
+    await revokeButton!.trigger('click')
+    await flushPromises()
+
+    expect(apiMock).toHaveBeenCalledWith('/api/v1/ereader-portal/devices/8', { method: 'DELETE' })
+    expect(wrapper.text()).not.toContain('Kobo Clara')
+  })
+})

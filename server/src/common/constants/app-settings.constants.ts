@@ -42,10 +42,15 @@ export const APP_SETTING_KEYS = {
   HARDCOVER_ENABLED: 'hardcover_enabled',
   API_KEYS_ENABLED: 'api_keys_enabled',
   API_KEYS_MAX_LIFETIME_DAYS: 'api_keys_max_lifetime_days',
+  EREADER_ENABLED: 'ereader_enabled',
+  EREADER_SESSION_DAYS: 'ereader_session_days',
 } as const;
 
 /** Written only through the API key settings endpoint, which validates them together. */
 export const API_KEY_MANAGED_SETTING_KEYS: readonly string[] = [APP_SETTING_KEYS.API_KEYS_ENABLED, APP_SETTING_KEYS.API_KEYS_MAX_LIFETIME_DAYS];
+
+/** Written only through the e-reader portal settings endpoint, which validates them together. */
+export const EREADER_MANAGED_SETTING_KEYS: readonly string[] = [APP_SETTING_KEYS.EREADER_ENABLED, APP_SETTING_KEYS.EREADER_SESSION_DAYS];
 
 export const MAX_API_KEY_LIFETIME_CAP_DAYS = 3650;
 

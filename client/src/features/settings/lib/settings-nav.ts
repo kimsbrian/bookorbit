@@ -440,6 +440,15 @@ export const SETTINGS_NAV: readonly SettingsNavGroup[] = [
         isVisible: anyPermission('opds_access'),
       },
       {
+        id: 'ereader',
+        routeName: 'settings-ereader',
+        labelKey: 'settings.common.nav.ereader',
+        descriptionKey: 'settings.nav.descriptions.ereader',
+        icon: BookOpen,
+        keywords: 'ereader kindle kobo browser portal pair lightweight e-ink',
+        isVisible: (context) => !context.isDemoRestricted,
+      },
+      {
         id: 'email',
         routeName: 'settings-email',
         labelKey: 'settings.common.nav.email',
