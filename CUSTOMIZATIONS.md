@@ -189,3 +189,41 @@ This document is the source of truth for every intentional deviation from upstre
 - Preserve these workflow deletions across upstream merges; do not blindly restore deleted upstream automation.
 - Review any newly introduced upstream workflow files for relevance to personal Unraid deployment before adopting them.
 - Adopt upstream improvements to the 4 retained workflows where compatible with our deployment model.
+
+---
+
+### CUST-08: StaleDeliverySourceException Prevention and Single-File Recovery in Send to Kindle
+
+**Problem solved:**
+
+In `ScannerService.resolveExistingFilePath()` (and equivalent `processFile()` / `refreshRegisteredFile()` paths), filesystem `fileStat` was captured before `waitForStability()` and reused afterward, while the boolean return value of `waitForStability()` was ignored. If metadata write-back or another operation modified a file during the stability wait, the scanner could hash the newer file contents on disk while persisting the stale `sizeBytes`, `mtime`, and `ino` without compare-and-swap (CAS), leaving the database with a current `fileHash` paired with outdated stat metadata. Subsequent Send to Kindle deliveries then failed with `StaleDeliverySourceException`.
+
+**Implemented fork behavior:**
+
+1. **Scanner prevention (`server/src/modules/scanner/scanner.service.ts`, `server/src/modules/scanner/scanner.repository.ts`)**:
+   - Refresh `sizeBytes`, `mtime`, and `ino` via `stat(..., { bigint: true })` after `waitForStability()` completes.
+   - Respect `waitForStability()` returning `false` by skipping the update/create when a file remains unstable.
+   - Re-verify filesystem stat and `SelfWriteRegistry.isSuppressed()` after hashing so persisted `sizeBytes`, `mtime`, `ino`, and `fileHash` always describe the same file revision.
+   - Include `libraryFolderId` and `updatedAt` in `ScannerRepository.findBookFilesByLibraryFolder()` and pass CAS expectations to `ScannerRepository.updateBookFile()` in `resolveExistingFilePath()` so stale scanner writes cannot overwrite newer database records (such as concurrent metadata write-back).
+   - Expose `ScannerService.rescanRegisteredFileAndWait()` reusing `refreshRegisteredFile()` with per-`fileId` in-flight deduplication.
+2. **Single-file automatic recovery in email delivery (`server/src/modules/email/email-send-orchestrator.service.ts`, `server/src/modules/email/email.module.ts`)**:
+   - When `DeliveryArtifactService.prepare()` throws `StaleDeliverySourceException`, trigger `ScannerService.rescanRegisteredFileAndWait()` for only the affected registered file (never a full-library rescan).
+   - Await repair, reload the `book_files` row via `EmailBookReadRepository.findFileForBook()`, reject recovery if `fileHash` or `absolutePath` changed, and retry preparation at most once while preserving pinned `sourceRevision` checks.
+   - Never retry SMTP transmission as part of stale-source repair, and never attempt repair for unsafe paths or non-stale errors.
+3. **Diagnostics (`server/src/modules/book/delivery-artifact.service.ts`, `server/src/modules/email/email-send-orchestrator.service.ts`)**:
+   - `StaleDeliverySourceException` records `mismatchedFields` (`mtime`, `sizeBytes`, `ino`).
+   - Structured `[delivery.prepare]` and `[email.delivery_repair]` logs emit `bookId`, `fileId`, differing fields, and repair outcomes without exposing user emails or credentials.
+
+**Database schema impact:**
+
+- None. Reuses existing `book_files` columns and `ScannerRepository.updateBookFile()` CAS support.
+
+**Regression tests:**
+
+- `server/src/modules/scanner/scanner.service.test.ts`: file modification during `waitForStability()`, `waitForStability()` returning `false`, mid-hash mutation abort, concurrent metadata write-back (CAS miss and self-write suppression), and `rescanRegisteredFileAndWait()` deduplication and instability handling.
+- `server/src/modules/book/delivery-artifact.service.test.ts`: `mismatchedFields` reporting and structured diagnostic logging on `StaleDeliverySourceException`.
+- `server/src/modules/email/email-send-orchestrator.service.test.ts`: normal delivery unaffected, single-file recovery for unchanged content, rejection of changed `fileHash` and pinned `sourceRevision` mismatch, immediate rejection of unsafe paths, and bounded single-retry termination without looping or SMTP retry.
+
+**Upstream retirement criteria:**
+
+- Can be retired if upstream BookOrbit refreshes stat metadata after `waitForStability()`, guards scanner updates with CAS/post-hash stat validation, and adds single-file stale-source recovery in email delivery.

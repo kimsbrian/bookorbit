@@ -7,7 +7,7 @@ This document defines how `kimsbrian/bookorbit` tracks upstream `bookorbit/booko
 - **`main`** is the customized production branch for this fork. Never rewrite `main` history (no force-pushes).
 - **Track stable upstream releases only**: sync against official upstream release tags (`vX.Y.Z` published in `bookorbit/bookorbit` GitHub Releases), not every commit on upstream `main`.
 - **Use temporary update branches and pull requests**: all upstream updates land on `main` through a reviewable PR from a temporary branch (for example, `update/upstream-vX.Y.Z`).
-- **Manual approval required**: never auto-merge upstream updates. Every update PR must be manually reviewed and approved before merging to `main`.
+- **Automatic merge with branch protection**: PRs ready for deployment use GitHub native auto-merge (`gh pr merge <PR_NUMBER> --auto --merge`) and must pass all required checks and branch protection rules. If compatibility cannot be established, leave the PR open and notify the owner.
 
 ## Git Remotes
 
@@ -103,7 +103,7 @@ Run targeted regression tests covering all custom behaviors, plus workspace chec
   cd client && npx eslint .
   ```
 
-### 6. Open Pull Request and Manual Approval
+### 6. Open Pull Request and Enable Auto-Merge
 
 - Push the temporary branch (`update/upstream-vX.Y.Z`) to `origin` and open a PR against `main`.
 - Include in the PR description:
@@ -111,8 +111,24 @@ Run targeted regression tests covering all custom behaviors, plus workspace chec
   - Semantic review summary for each item in [CUSTOMIZATIONS.md](CUSTOMIZATIONS.md).
   - Note of any customization retired in favor of upstream native support.
   - Test and verification results.
-- Wait for CI checks and **manual approval** before merging.
+- If compatibility is established and the PR is ready for deployment, enable GitHub native auto-merge (`gh pr merge <PR_NUMBER> --auto --merge`) per the policy below.
+- If compatibility cannot be established, leave the PR open without auto-merge and notify the owner.
 - Delete the temporary update branch after merge.
+
+## Automatic Merge Policy
+
+For every PR created by an agent that is ready for deployment:
+
+- Enable GitHub native auto-merge using:
+  ```bash
+  gh pr merge <PR_NUMBER> --auto --merge
+  ```
+- Only enable auto-merge on PRs created by the agent from branches within `kimsbrian/bookorbit`.
+- Never bypass branch protection.
+- Never use `--admin`.
+- Never merge unrelated PRs.
+- If required checks fail, investigate and fix them.
+- If compatibility cannot be established, leave the PR open without auto-merge and notify the owner.
 
 ## Container Publishing (Unraid Deployment)
 

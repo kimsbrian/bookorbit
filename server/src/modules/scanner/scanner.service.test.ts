@@ -30,6 +30,7 @@ import { DEFAULT_FORMAT_PRIORITY } from './lib/classify';
 import type { BookCandidate, FileStat } from './lib/walk';
 import { findBookCandidates, findLooseFileCandidates, buildSingleBookCandidate } from './lib/walk';
 import { computeFileHash } from './lib/hash';
+import { waitForStability } from '../../common/utils/fs-stability.utils';
 import { pathsReferToSameEntry } from '../../common/utils/path-identity.utils';
 import { inspectEpubMediaOverlayFields } from '../reader/epub/epub-media-overlay-capability';
 import * as assembleBookCardsModule from '../book/utils/assemble-book-cards';
@@ -38,6 +39,7 @@ const mockFindCandidates = findBookCandidates as MockedFunction<typeof findBookC
 const mockFindLooseCandidates = findLooseFileCandidates as MockedFunction<typeof findLooseFileCandidates>;
 const mockBuildSingleCandidate = buildSingleBookCandidate as MockedFunction<typeof buildSingleBookCandidate>;
 const mockFingerprint = computeFileHash as MockedFunction<typeof computeFileHash>;
+const mockWaitForStability = vi.mocked(waitForStability);
 const mockPathsReferToSameEntry = pathsReferToSameEntry as MockedFunction<typeof pathsReferToSameEntry>;
 const mockInspectMediaOverlayFields = vi.mocked(inspectEpubMediaOverlayFields);
 const mockReaddir = readdir as MockedFunction<typeof readdir>;
@@ -45,8 +47,10 @@ const mockStat = stat as MockedFunction<typeof stat>;
 
 // ── Fixtures ──────────────────────────────────────────────────────────────────
 
+const mockFileStats = new Map<string, FileStat>();
+
 function makeFileStat(overrides: Partial<FileStat> = {}): FileStat {
-  return {
+  const entry: FileStat = {
     absolutePath: '/library/Author/Book/book.epub',
     relPath: 'Author/Book/book.epub',
     ino: 1001n,
@@ -54,9 +58,24 @@ function makeFileStat(overrides: Partial<FileStat> = {}): FileStat {
     mtime: new Date('2024-01-01'),
     ...overrides,
   };
+  mockFileStats.set(entry.absolutePath, entry);
+  return entry;
+}
+
+function mockMissingOldPaths() {
+  mockStat.mockImplementation((path) => {
+    const known = mockFileStats.get(String(path));
+    if (known) {
+      return Promise.resolve({ isFile: () => true, ino: known.ino, size: known.sizeBytes, mtime: known.mtime } as any);
+    }
+    return Promise.reject(Object.assign(new Error('not found'), { code: 'ENOENT' }));
+  });
 }
 
 function makeCandidate(folderPath: string, files: FileStat[]): BookCandidate {
+  for (const file of files) {
+    mockFileStats.set(file.absolutePath, file);
+  }
   return { folderPath, files };
 }
 
@@ -233,9 +252,17 @@ beforeEach(() => {
   mockFindLooseCandidates.mockResolvedValue({ candidates: [], skippedDirs: new Set(), unchangedDirs: new Set(), dirMtimes: new Map() });
   mockBuildSingleCandidate.mockResolvedValue(null);
   mockFingerprint.mockResolvedValue('hash-abc');
+  mockWaitForStability.mockResolvedValue(true);
   mockPathsReferToSameEntry.mockResolvedValue(false);
+  mockFileStats.clear();
   mockReaddir.mockResolvedValue([]);
-  mockStat.mockResolvedValue({ isFile: () => true, ino: 2001n, size: 1024, mtime: new Date('2024-01-01') } as any);
+  mockStat.mockImplementation((path) => {
+    const known = mockFileStats.get(String(path));
+    if (known) {
+      return Promise.resolve({ isFile: () => true, ino: known.ino, size: known.sizeBytes, mtime: known.mtime } as any);
+    }
+    return Promise.resolve({ isFile: () => true, ino: 2001n, size: 1024, mtime: new Date('2024-01-01') } as any);
+  });
   mockMetadata.measureAudioFile.mockResolvedValue(null);
   delete (mockMetadata as Record<string, unknown>).extractAndSaveIfAvailable;
 });
@@ -1566,7 +1593,7 @@ describe('file identity resolution', () => {
     await service.startScan(1, 'manual');
     await done;
 
-    expect(repo.updateBookFile).toHaveBeenCalledWith(1, expect.objectContaining({ mtime: newMtime }));
+    expect(repo.updateBookFile).toHaveBeenCalledWith(1, expect.objectContaining({ mtime: newMtime }), expect.objectContaining({ bookId: 1 }));
     expect(repo.createBookFile).not.toHaveBeenCalled();
   });
 
@@ -1595,7 +1622,11 @@ describe('file identity resolution', () => {
     await service.startScan(1, 'manual');
     await done;
 
-    expect(repo.updateBookFile).toHaveBeenCalledWith(1, expect.objectContaining({ mtime: newMtime, fileHash: 'hash-abc' }));
+    expect(repo.updateBookFile).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({ mtime: newMtime, fileHash: 'hash-abc' }),
+      expect.objectContaining({ bookId: 1 }),
+    );
     expect(mockMetadata.extractAndSave).toHaveBeenCalledTimes(reads);
   });
 
@@ -1662,7 +1693,11 @@ describe('file identity resolution', () => {
     await service.startScan(1, 'manual');
     await done;
 
-    expect(repo.updateBookFile).toHaveBeenCalledWith(2, expect.objectContaining({ format: 'djvu', role: 'content' }));
+    expect(repo.updateBookFile).toHaveBeenCalledWith(
+      2,
+      expect.objectContaining({ format: 'djvu', role: 'content' }),
+      expect.objectContaining({ bookId: 1 }),
+    );
     expect(repo.updateBookFile).not.toHaveBeenCalledWith(1, expect.objectContaining({ role: expect.anything() }));
     expect(repo.createBookFile).not.toHaveBeenCalled();
   });
@@ -1695,7 +1730,11 @@ describe('file identity resolution', () => {
     await service.startScan(1, 'manual');
     await done;
 
-    expect(repo.updateBookFile).toHaveBeenCalledWith(1, expect.objectContaining({ relPath: 'Author/Book/new.epub' }));
+    expect(repo.updateBookFile).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({ relPath: 'Author/Book/new.epub' }),
+      expect.objectContaining({ bookId: 1 }),
+    );
     expect(repo.createBookFile).not.toHaveBeenCalled();
   });
 
@@ -1721,7 +1760,7 @@ describe('file identity resolution', () => {
     await service.startScan(1, 'manual');
     await done;
 
-    expect(repo.updateBookFile).toHaveBeenCalledWith(1, expect.objectContaining({ ino: exactIno }));
+    expect(repo.updateBookFile).toHaveBeenCalledWith(1, expect.objectContaining({ ino: exactIno }), expect.objectContaining({ bookId: 1 }));
     expect(repo.createBookFile).not.toHaveBeenCalled();
   });
 
@@ -1777,7 +1816,7 @@ describe('file identity resolution', () => {
       unchangedDirs: new Set(),
       dirMtimes: new Map(),
     });
-    mockStat.mockRejectedValue(Object.assign(new Error('not found'), { code: 'ENOENT' }));
+    mockMissingOldPaths();
 
     const done = awaitScan(repo);
     const { service } = makeService(repo);
@@ -1860,7 +1899,7 @@ describe('file identity resolution', () => {
       unchangedDirs: new Set(),
       dirMtimes: new Map(),
     });
-    mockStat.mockRejectedValue(Object.assign(new Error('not found'), { code: 'ENOENT' }));
+    mockMissingOldPaths();
 
     const done = awaitScan(repo);
     const { service } = makeService(repo);
@@ -1909,7 +1948,7 @@ describe('file identity resolution', () => {
       dirMtimes: new Map(),
     });
     mockFingerprint.mockResolvedValue('rename-hash');
-    mockStat.mockRejectedValue(Object.assign(new Error('not found'), { code: 'ENOENT' }));
+    mockMissingOldPaths();
 
     const done = awaitScan(repo);
     const { service } = makeService(repo);
@@ -1957,7 +1996,6 @@ describe('file identity resolution', () => {
       dirMtimes: new Map(),
     });
     mockFingerprint.mockResolvedValue('shared-partial-hash');
-    mockStat.mockResolvedValue({ isFile: () => true } as any);
 
     const done = awaitScan(repo);
     const { service } = makeService(repo);
@@ -1998,7 +2036,7 @@ describe('file identity resolution', () => {
         unchangedDirs: new Set(),
         dirMtimes: new Map(),
       });
-      mockStat.mockRejectedValue(Object.assign(new Error('not found'), { code: 'ENOENT' }));
+      mockMissingOldPaths();
 
       const done = awaitScan(repo);
       const { service } = makeService(repo);
@@ -2019,7 +2057,7 @@ describe('file identity resolution', () => {
         unchangedDirs: new Set(),
         dirMtimes: new Map(),
       });
-      mockStat.mockRejectedValue(Object.assign(new Error('not found'), { code: 'ENOENT' }));
+      mockMissingOldPaths();
 
       const done = awaitScan(repo);
       const { service } = makeService(repo);
@@ -2040,7 +2078,6 @@ describe('file identity resolution', () => {
         unchangedDirs: new Set(),
         dirMtimes: new Map(),
       });
-      mockStat.mockResolvedValue({ isFile: () => true } as any);
 
       const done = awaitScan(repo);
       const { service } = makeService(repo);
@@ -2091,7 +2128,7 @@ describe('file identity resolution', () => {
       dirMtimes: new Map(),
     });
     mockFingerprint.mockResolvedValue('fixed-hash');
-    mockStat.mockRejectedValue(Object.assign(new Error('not found'), { code: 'ENOENT' }));
+    mockMissingOldPaths();
     const done = awaitScan(repo);
     const { service } = makeService(repo);
     await service.startScan(1, 'manual');
@@ -3388,6 +3425,10 @@ describe('cross-library transfer', () => {
       if (String(path) === oldMovedTrack.absolutePath) {
         return Promise.reject(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
       }
+      const known = mockFileStats.get(String(path));
+      if (known) {
+        return Promise.resolve({ isFile: () => true, ino: known.ino, size: known.sizeBytes, mtime: known.mtime } as any);
+      }
       return Promise.resolve({ isFile: () => true, ino: 4343n, size: 1024, mtime: new Date('2024-01-01') } as any);
     });
 
@@ -3570,7 +3611,7 @@ describe('cross-library transfer', () => {
       unchangedDirs: new Set(),
       dirMtimes: new Map(),
     });
-    mockStat.mockRejectedValue(Object.assign(new Error('not found'), { code: 'ENOENT' }));
+    mockMissingOldPaths();
 
     const done = awaitScan(repo);
     const { service, notificationService } = makeService(repo);
@@ -3633,7 +3674,7 @@ describe('cross-library transfer', () => {
       unchangedDirs: new Set(),
       dirMtimes: new Map(),
     });
-    mockStat.mockRejectedValue(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
+    mockMissingOldPaths();
 
     const done = awaitScan(repo);
     const { service } = makeService(repo);
@@ -3753,7 +3794,7 @@ describe('cross-library transfer', () => {
       dirMtimes: new Map(),
     });
     mockFingerprint.mockResolvedValue('transfer-hash');
-    mockStat.mockRejectedValue(Object.assign(new Error('not found'), { code: 'ENOENT' }));
+    mockMissingOldPaths();
 
     const done = awaitScan(repo);
     const { service } = makeService(repo);
@@ -3818,7 +3859,7 @@ describe('cross-library transfer', () => {
       unchangedDirs: new Set(),
       dirMtimes: new Map(),
     });
-    mockStat.mockRejectedValue(Object.assign(new Error('not found'), { code: 'ENOENT' }));
+    mockMissingOldPaths();
 
     const done = awaitScan(repo);
     const { service } = makeService(repo);
@@ -3904,7 +3945,7 @@ describe('a new file that only reuses a deleted inode', () => {
   const scan = async (repo: ReturnType<typeof makeRepo>, candidate: BookCandidate) => {
     mockFindCandidates.mockResolvedValue({ candidates: [candidate], skippedDirs: new Set(), unchangedDirs: new Set(), dirMtimes: new Map() });
     mockFingerprint.mockResolvedValue('added-content');
-    mockStat.mockRejectedValue(Object.assign(new Error('not found'), { code: 'ENOENT' }));
+    mockMissingOldPaths();
     const done = awaitScan(repo);
     const { service } = makeService(repo);
     await service.startScan(1, 'manual');
@@ -4774,7 +4815,7 @@ describe('book_per_file mode — scanBookFolder', () => {
       unchangedDirs: new Set(),
       dirMtimes: new Map(),
     });
-    mockStat.mockRejectedValue(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
+    mockMissingOldPaths();
     const { service } = makeService(repo);
 
     await (service as any).scanBookDirectory('/library/Moved', 1);
@@ -5443,7 +5484,7 @@ describe('regex metadata scan integration', () => {
     const walk = { candidates: [makeCandidate(folderPath, [file])], skippedDirs: new Set(), unchangedDirs: new Set(), dirMtimes: new Map() };
     mockFindCandidates.mockResolvedValue(walk);
     mockFindLooseCandidates.mockResolvedValue(walk);
-    mockStat.mockRejectedValue(Object.assign(new Error('missing old path'), { code: 'ENOENT' }));
+    mockMissingOldPaths();
     const repo = regexRepo({
       findLibrarySettings: vi.fn().mockResolvedValue({
         allowedFormats: [],
@@ -6117,5 +6158,230 @@ describe('scan cost on large libraries', () => {
     expect(repo.hasBookFileWithAnyHash).not.toHaveBeenCalled();
     expect(repo.createBook).not.toHaveBeenCalled();
     expect(repo.failScanJob).toHaveBeenCalledWith(expect.any(Number), 'I/O error');
+  });
+});
+
+describe('stale delivery source prevention (stability refresh and CAS)', () => {
+  it('refreshes size, mtime, and inode after waitForStability so DB metadata matches the hashed revision', async () => {
+    const walkedMtime = new Date('2024-02-01T00:00:00Z');
+    const postWriteMtime = new Date('2024-02-01T00:05:00Z');
+    const walkedStat = makeFileStat({ sizeBytes: 1024, mtime: walkedMtime, ino: 1001n });
+    const existingUpdatedAt = new Date('2024-01-01T00:00:00Z');
+
+    const repo = makeRepo({
+      findBookFilesByLibraryFolder: vi.fn().mockResolvedValue([
+        makeBookFile({
+          id: 1,
+          bookId: 1,
+          libraryFolderId: 1,
+          sizeBytes: 1024,
+          mtime: new Date('2024-01-01T00:00:00Z'),
+          ino: 1001n,
+          fileHash: 'hash-old',
+          updatedAt: existingUpdatedAt,
+        }),
+      ]),
+      findBooksByLibraryFolder: vi
+        .fn()
+        .mockResolvedValue([{ id: 1, libraryId: 1, libraryFolderId: 1, folderPath: '/library/Author/Book', status: 'present', primaryFileId: 1 }]),
+    });
+
+    mockFindCandidates.mockResolvedValue({
+      candidates: [makeCandidate('/library/Author/Book', [walkedStat])],
+      skippedDirs: new Set(),
+      unchangedDirs: new Set(),
+      dirMtimes: new Map(),
+    });
+
+    // Simulate metadata write-back modifying the file during waitForStability().
+    mockWaitForStability.mockImplementationOnce(() => {
+      mockFileStats.set(walkedStat.absolutePath, {
+        ...walkedStat,
+        sizeBytes: 2048,
+        mtime: postWriteMtime,
+        ino: 2002n,
+      });
+      return Promise.resolve(true);
+    });
+    mockFingerprint.mockResolvedValueOnce('hash-after-write');
+
+    const done = awaitScan(repo);
+    const { service } = makeService(repo);
+    await service.startScan(1, 'manual');
+    await done;
+
+    expect(repo.updateBookFile).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({
+        sizeBytes: 2048,
+        mtime: postWriteMtime,
+        ino: 2002n,
+        fileHash: 'hash-after-write',
+      }),
+      expect.objectContaining({
+        bookId: 1,
+        libraryFolderId: 1,
+        absolutePath: walkedStat.absolutePath,
+        updatedAt: existingUpdatedAt,
+        fileHash: 'hash-old',
+      }),
+    );
+  });
+
+  it('skips updating or creating records when waitForStability returns false', async () => {
+    const newFile = makeFileStat({ absolutePath: '/library/Author/NewBook/new.epub', relPath: 'Author/NewBook/new.epub', ino: 5001n });
+    const existingFile = makeFileStat({ mtime: new Date('2024-06-01T00:00:00Z') });
+
+    const repo = makeRepo({
+      findBookFilesByLibraryFolder: vi.fn().mockResolvedValue([makeBookFile({ mtime: new Date('2024-01-01T00:00:00Z') })]),
+      findBooksByLibraryFolder: vi
+        .fn()
+        .mockResolvedValue([{ id: 1, libraryId: 1, libraryFolderId: 1, folderPath: '/library/Author/Book', status: 'present', primaryFileId: 1 }]),
+    });
+
+    mockFindCandidates.mockResolvedValue({
+      candidates: [makeCandidate('/library/Author/Book', [existingFile]), makeCandidate('/library/Author/NewBook', [newFile])],
+      skippedDirs: new Set(),
+      unchangedDirs: new Set(),
+      dirMtimes: new Map(),
+    });
+    mockWaitForStability.mockResolvedValue(false);
+
+    const done = awaitScan(repo);
+    const { service } = makeService(repo);
+    await service.startScan(1, 'manual');
+    await done;
+
+    expect(repo.updateBookFile).not.toHaveBeenCalled();
+    expect(repo.createBookFile).not.toHaveBeenCalled();
+  });
+
+  it('aborts the database write when the file changes mid-hash between stat checks', async () => {
+    const walkedStat = makeFileStat({ sizeBytes: 1024, mtime: new Date('2024-06-01T00:00:00Z') });
+    const repo = makeRepo({
+      findBookFilesByLibraryFolder: vi.fn().mockResolvedValue([makeBookFile({ mtime: new Date('2024-01-01T00:00:00Z') })]),
+      findBooksByLibraryFolder: vi
+        .fn()
+        .mockResolvedValue([{ id: 1, libraryId: 1, libraryFolderId: 1, folderPath: '/library/Author/Book', status: 'present', primaryFileId: 1 }]),
+    });
+    mockFindCandidates.mockResolvedValue({
+      candidates: [makeCandidate('/library/Author/Book', [walkedStat])],
+      skippedDirs: new Set(),
+      unchangedDirs: new Set(),
+      dirMtimes: new Map(),
+    });
+
+    // Mutate file stats on disk while hashing is in progress.
+    mockFingerprint.mockImplementationOnce(() => {
+      mockFileStats.set(walkedStat.absolutePath, {
+        ...walkedStat,
+        sizeBytes: 4096,
+        mtime: new Date('2024-06-01T00:01:00Z'),
+      });
+      return Promise.resolve('hash-mid-mutation');
+    });
+
+    const done = awaitScan(repo);
+    const { service } = makeService(repo);
+    await service.startScan(1, 'manual');
+    await done;
+
+    expect(repo.updateBookFile).not.toHaveBeenCalled();
+  });
+
+  it('does not overwrite newer records during concurrent metadata write-back (self-write suppression and CAS miss)', async () => {
+    const walkedStat = makeFileStat({ sizeBytes: 2048, mtime: new Date('2024-06-01T00:00:00Z') });
+
+    // Case 1: CAS miss (repo.updateBookFile returns undefined because a concurrent write updated the row)
+    const casMissRepo = makeRepo({
+      findBookFilesByLibraryFolder: vi.fn().mockResolvedValue([makeBookFile({ mtime: new Date('2024-01-01T00:00:00Z') })]),
+      findBooksByLibraryFolder: vi
+        .fn()
+        .mockResolvedValue([{ id: 1, libraryId: 1, libraryFolderId: 1, folderPath: '/library/Author/Book', status: 'present', primaryFileId: 1 }]),
+      updateBookFile: vi.fn().mockResolvedValue(undefined),
+    });
+    mockFindCandidates.mockResolvedValue({
+      candidates: [makeCandidate('/library/Author/Book', [walkedStat])],
+      skippedDirs: new Set(),
+      unchangedDirs: new Set(),
+      dirMtimes: new Map(),
+    });
+
+    const doneCas = awaitScan(casMissRepo);
+    const { service: casService } = makeService(casMissRepo);
+    await casService.startScan(1, 'manual');
+    await doneCas;
+
+    expect(casMissRepo.updateBookFile).toHaveBeenCalledTimes(1);
+    expect(casMissRepo.completeScanJob).toHaveBeenCalledWith(expect.any(Number), expect.objectContaining({ updatedCount: 0 }));
+
+    // Case 2: Self-write becomes active during waitForStability()
+    const suppressedRepo = makeRepo({
+      findBookFilesByLibraryFolder: vi.fn().mockResolvedValue([makeBookFile({ mtime: new Date('2024-01-01T00:00:00Z') })]),
+      findBooksByLibraryFolder: vi
+        .fn()
+        .mockResolvedValue([{ id: 1, libraryId: 1, libraryFolderId: 1, folderPath: '/library/Author/Book', status: 'present', primaryFileId: 1 }]),
+    });
+    const doneSuppressed = awaitScan(suppressedRepo);
+    const { service: suppressedService, selfWriteRegistry } = makeService(suppressedRepo);
+    mockWaitForStability.mockImplementationOnce(() => {
+      selfWriteRegistry.register(walkedStat.absolutePath);
+      return Promise.resolve(true);
+    });
+
+    await suppressedService.startScan(1, 'manual');
+    await doneSuppressed;
+
+    expect(suppressedRepo.updateBookFile).not.toHaveBeenCalled();
+  });
+
+  it('rescanRegisteredFileAndWait repairs a single registered file, respects instability, and deduplicates concurrent calls', async () => {
+    const { mkdtemp, writeFile, rm, realpath } = await import('fs/promises');
+    const { tmpdir } = await import('os');
+    const { join } = await import('path');
+    const tempDir = await mkdtemp(join(tmpdir(), 'bookorbit-scanner-repair-'));
+    try {
+      const rootDir = await realpath(tempDir);
+      const targetPath = join(rootDir, 'book.epub');
+      await writeFile(targetPath, 'epub-data');
+
+      const freshMtime = new Date('2024-07-01T00:00:00Z');
+      mockFileStats.set(targetPath, makeFileStat({ absolutePath: targetPath, relPath: 'book.epub', sizeBytes: 4096, mtime: freshMtime, ino: 3003n }));
+
+      const existingRow = makeBookFile({
+        id: 55,
+        bookId: 12,
+        libraryFolderId: 1,
+        absolutePath: targetPath,
+        relPath: 'book.epub',
+        sizeBytes: 1024,
+        mtime: new Date('2024-01-01T00:00:00Z'),
+        ino: 1001n,
+        fileHash: 'hash-old',
+      });
+      const repo = makeRepo({
+        findBookFileByAbsolutePath: vi.fn().mockResolvedValue({ file: existingRow, primaryFileId: 55 }),
+        findAllLibraryRoots: vi.fn().mockResolvedValue([{ id: 1, libraryId: 1, path: rootDir }]),
+        updateBookFile: vi.fn().mockResolvedValue(makeBookFile({ id: 55, sizeBytes: 4096, mtime: freshMtime, ino: 3003n })),
+      });
+      const { service } = makeService(repo);
+
+      // Concurrent calls for the same fileId share one in-flight repair.
+      const [first, second] = await Promise.all([
+        service.rescanRegisteredFileAndWait(1, 12, 55, targetPath),
+        service.rescanRegisteredFileAndWait(1, 12, 55, targetPath),
+      ]);
+      expect(first).toBe(true);
+      expect(second).toBe(true);
+      expect(repo.updateBookFile).toHaveBeenCalledTimes(1);
+
+      // Returns false without writing when file remains unstable.
+      mockWaitForStability.mockResolvedValueOnce(false);
+      const unstableResult = await service.rescanRegisteredFileAndWait(1, 12, 55, targetPath);
+      expect(unstableResult).toBe(false);
+      expect(repo.updateBookFile).toHaveBeenCalledTimes(1);
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
   });
 });
