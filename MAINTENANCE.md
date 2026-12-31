@@ -74,7 +74,7 @@ Clean git merges are not sufficient. Review the upstream diff semantically again
     - `.github/workflows/stale-prs.yml`
     - `.github/workflows/stale.yml`
   - Review any newly introduced upstream workflow files under `.github/workflows/` for relevance to personal Unraid deployment before adopting them; do not blindly enable upstream community, Crowdin, or release automation.
-  - Preserve upstream improvements to the retained workflows (`ci.yml`, `container-image.yml`, `e2e.yml`, `e2e-runner.yml`) where compatible with our deployment model, while keeping the scheduled nightly `cron` trigger removed from `ci.yml`.
+  - Preserve upstream improvements to the retained workflows (`ci.yml`, `container-image.yml`, `e2e.yml`, `e2e-runner.yml`) where compatible with our deployment model, while keeping the scheduled nightly `cron` trigger and upstream `BO-<issue>` branch/issue-reference checks removed from `ci.yml`.
 - **Schema check**: Confirm this fork still introduces no custom Drizzle schema diffs or migrations that could collide with upstream migrations.
 
 ### 4. Evaluate Upstream Replacement Opportunities

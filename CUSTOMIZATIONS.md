@@ -176,6 +176,7 @@ This document is the source of truth for every intentional deviation from upstre
   - `.github/workflows/e2e.yml`
   - `.github/workflows/e2e-runner.yml`
 - Removed the scheduled nightly `cron` trigger from `.github/workflows/ci.yml`, keeping `push` (`main`), `pull_request` (`main`), and `workflow_dispatch` triggers.
+- Removed upstream `BO-<issue-number>-<description>` branch naming, GitHub issue existence, and mandatory closing-keyword issue reference checks from `pr-conventions` in `.github/workflows/ci.yml` (fork issues are disabled), while preserving localization policy checks, commitlint, linting, type checking, tests, builds, and quality gates.
 - Application localization, translations, and locale catalogs are completely untouched.
 
 **Upstream merge policy:**
