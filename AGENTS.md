@@ -189,4 +189,14 @@ Prefer simple feature boundaries and clear ownership. Match existing project pat
 This repository (`kimsbrian/bookorbit`) is a personal fork of `bookorbit/bookorbit`. Before making auth/OIDC/user changes or merging upstream releases, read:
 
 - [CUSTOMIZATIONS.md](CUSTOMIZATIONS.md) - intended fork customizations, invariants, touchpoints, and required regression tests.
-- [MAINTENANCE.md](MAINTENANCE.md) - upstream stable release sync workflow, semantic review process, approval rules, and image publishing roadmap.
+- [MAINTENANCE.md](MAINTENANCE.md) - upstream stable release sync workflow, semantic review process, automatic merge policy, and image publishing roadmap.
+
+**Automatic Merge Policy:**
+
+- For every PR you create that is ready for deployment, enable GitHub native auto-merge using `gh pr merge <PR_NUMBER> --auto --merge`.
+- Only enable auto-merge on PRs you created yourself from branches within `kimsbrian/bookorbit`.
+- Never bypass branch protection.
+- Never use `--admin`.
+- Never merge unrelated PRs.
+- If required checks fail, investigate and fix them.
+- If compatibility cannot be established, leave the PR open without auto-merge and notify the owner.
