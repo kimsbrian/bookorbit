@@ -46,7 +46,8 @@ describe('EreaderSettings.vue', () => {
           enabled: true,
           autoRedirect: true,
           sessionDays: 90,
-          portalUrl: 'https://books.example.com/ereader',
+          kindleUrl: 'https://books.example.com/kindle',
+          koboUrl: 'https://books.example.com/kobo',
           pairUrl: 'https://books.example.com/pair',
         })
       }
@@ -73,7 +74,8 @@ describe('EreaderSettings.vue', () => {
     expect(wrapper.find('#ereader-code-input').exists()).toBe(true)
     expect(wrapper.text()).toContain('Kindle Paperwhite')
     const readonlyValues = wrapper.findAll('input[readonly]').map((input) => (input.element as HTMLInputElement).value)
-    expect(readonlyValues).toContain('https://books.example.com/ereader')
+    expect(readonlyValues).toContain('https://books.example.com/kindle')
+    expect(readonlyValues).toContain('https://books.example.com/kobo')
   })
 
   it('allows administrators to toggle the portal, toggle auto-redirect, and revoke paired devices', async () => {
@@ -84,7 +86,8 @@ describe('EreaderSettings.vue', () => {
       enabled: false,
       autoRedirect: true,
       sessionDays: 90,
-      portalUrl: 'https://books.example.com/ereader',
+      kindleUrl: 'https://books.example.com/kindle',
+      koboUrl: 'https://books.example.com/kobo',
       pairUrl: 'https://books.example.com/pair',
     }
 

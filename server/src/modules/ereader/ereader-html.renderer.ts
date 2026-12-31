@@ -1,5 +1,6 @@
 import { isAudioFormat } from '@bookorbit/types';
 import type { OpdsBookEntry } from '../opds/opds-book.service';
+import type { EreaderPortalMode } from './ereader.constants';
 
 export type EreaderBrowseSort = 'recent' | 'title_asc' | 'author_asc';
 
@@ -9,7 +10,14 @@ export interface EreaderLibraryOption {
   bookCount: number;
 }
 
+export interface EreaderBookSendStatus {
+  status: string;
+  createdAt: Date;
+  sentAt: Date | null;
+}
+
 export interface EreaderBrowsePageModel {
+  mode: EreaderPortalMode;
   deviceName: string;
   username: string;
   csrfToken: string;
@@ -21,17 +29,29 @@ export interface EreaderBrowsePageModel {
   pageSize: number;
   total: number;
   books: OpdsBookEntry[];
+  kindleRecipientName?: string;
+  kindleUnavailableReason?: string;
+  sendStatusByBookId?: ReadonlyMap<number, EreaderBookSendStatus>;
+  notice?: string;
+  error?: string;
 }
 
 export interface EreaderBookDetailModel {
+  mode: EreaderPortalMode;
   deviceName: string;
   username: string;
   csrfToken: string;
   book: OpdsBookEntry;
   backHref: string;
+  kindleRecipientName?: string;
+  kindleUnavailableReason?: string;
+  sendStatus?: EreaderBookSendStatus;
+  notice?: string;
+  error?: string;
 }
 
 export interface EreaderPairingPageModel {
+  mode: EreaderPortalMode;
   pairUrl: string;
   code?: string;
   status?: 'pending' | 'approved' | 'denied';
@@ -40,6 +60,8 @@ export interface EreaderPairingPageModel {
   notice?: string;
   error?: string;
 }
+
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
 
 export function escapeHtml(value: string | null | undefined): string {
   if (!value) return '';
@@ -60,14 +82,49 @@ function filterDownloadableFiles(files: readonly { id: number; format: string }[
   return files.filter((file) => !isAudioFormat(file.format));
 }
 
-function buildBrowseHref(params: { libraryId?: number; q?: string; sort?: EreaderBrowseSort; page?: number }): string {
+function basePathForMode(mode: EreaderPortalMode): '/kindle' | '/kobo' {
+  return mode === 'kindle' ? '/kindle' : '/kobo';
+}
+
+function brandTitleForMode(mode: EreaderPortalMode): string {
+  return mode === 'kindle' ? 'BookOrbit Kindle' : 'BookOrbit Kobo';
+}
+
+function formatShortDateUtc(date: Date): string {
+  const month = SHORT_MONTHS[date.getUTCMonth()] ?? 'Jan';
+  return `${month} ${date.getUTCDate()}`;
+}
+
+function formatSendStatusText(status: EreaderBookSendStatus | undefined): string | null {
+  if (!status) return null;
+  if (status.status === 'sent') {
+    const timestamp = status.sentAt ?? status.createdAt;
+    return `Sent to Kindle (${formatShortDateUtc(timestamp)})`;
+  }
+  if (status.status === 'pending') {
+    return 'Sending to Kindle...';
+  }
+  if (status.status === 'failed') {
+    return 'Last send to Kindle failed';
+  }
+  return null;
+}
+
+function sendButtonLabelForStatus(status: EreaderBookSendStatus | undefined): string {
+  if (!status) return 'Send to Kindle';
+  if (status.status === 'failed') return 'Retry Send to Kindle';
+  return 'Send Again';
+}
+
+function buildBrowseHref(mode: EreaderPortalMode, params: { libraryId?: number; q?: string; sort?: EreaderBrowseSort; page?: number }): string {
+  const basePath = basePathForMode(mode);
   const search = new URLSearchParams();
   if (params.libraryId !== undefined) search.set('libraryId', String(params.libraryId));
   if (params.q && params.q.trim().length > 0) search.set('q', params.q.trim());
   if (params.sort && params.sort !== 'recent') search.set('sort', params.sort);
   if (params.page && params.page > 1) search.set('page', String(params.page));
   const qs = search.toString();
-  return qs ? `/ereader?${qs}` : '/ereader';
+  return qs ? `${basePath}?${qs}` : basePath;
 }
 
 const BASE_CSS = `
@@ -103,7 +160,8 @@ p{margin:0 0 12px 0}
 .book-title{font-size:19px;font-weight:700;margin:0 0 4px 0}
 .book-title a{color:#000;text-decoration:underline}
 .book-meta{margin:0 0 10px 0;color:#222;font-size:15px}
-.book-links a{margin-right:8px;margin-bottom:8px}
+.send-status{font-size:14px;font-weight:700;margin:0 0 10px 0}
+.book-links a,.book-links form{display:inline-block;margin-right:8px;margin-bottom:8px}
 .pager{border-top:2px solid #000;padding-top:14px;margin-top:16px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px}
 .detail-meta{border-top:1px solid #000;border-bottom:1px solid #000;padding:10px 0;margin:12px 0}
 .desc{white-space:pre-line;margin:14px 0}
@@ -132,19 +190,25 @@ function renderLayout(title: string, body: string): string {
   ].join('');
 }
 
-export function renderDisabledPage(): string {
+export function renderDisabledPage(mode: EreaderPortalMode = 'kindle'): string {
   return renderLayout(
     'E-Reader Portal Disabled',
-    `<header><h1>BookOrbit E-Reader</h1></header>
+    `<header><h1>${escapeHtml(brandTitleForMode(mode))}</h1></header>
 <div class="banner">The Lightweight E-Reader Portal is currently turned off.</div>
 <p>Ask your BookOrbit administrator to turn it on in <strong>Settings &rarr; Devices &rarr; E-Reader Portal</strong>.</p>`,
   );
 }
 
-export function renderErrorPage(title: string, message: string, backHref = '/ereader', backLabel = 'Back to E-Reader Portal'): string {
+export function renderErrorPage(
+  mode: EreaderPortalMode,
+  title: string,
+  message: string,
+  backHref: string = basePathForMode(mode),
+  backLabel = 'Back to Library',
+): string {
   return renderLayout(
     title,
-    `<header><h1>BookOrbit E-Reader</h1></header>
+    `<header><h1>${escapeHtml(brandTitleForMode(mode))}</h1></header>
 <div class="banner">${escapeHtml(title)}</div>
 <p>${escapeHtml(message)}</p>
 <div class="actions"><a class="btn" href="${escapeHtml(backHref)}">${escapeHtml(backLabel)}</a></div>`,
@@ -152,18 +216,20 @@ export function renderErrorPage(title: string, message: string, backHref = '/ere
 }
 
 export function renderPairingPage(model: EreaderPairingPageModel): string {
+  const basePath = basePathForMode(model.mode);
+  const brand = brandTitleForMode(model.mode);
   const noticeHtml = model.notice ? `<div class="banner">${escapeHtml(model.notice)}</div>` : '';
   const errorHtml = model.error ? `<div class="banner">${escapeHtml(model.error)}</div>` : '';
 
   if (!model.code || !model.pairCsrfToken) {
     return renderLayout(
       'Connect E-Reader',
-      `<header><h1>BookOrbit E-Reader</h1></header>
+      `<header><h1>${escapeHtml(brand)}</h1></header>
 ${noticeHtml}${errorHtml}
 <h2>Connect this device to your library</h2>
 <p>No password or browser sign-in is needed on your e-reader. You will get a short pairing code to approve on your phone or computer.</p>
 <div class="pair-actions">
-  <form method="POST" action="/ereader/pair/start">
+  <form method="POST" action="${basePath}/pair/start">
     <button type="submit" class="btn">Get Pairing Code</button>
   </form>
 </div>`,
@@ -180,7 +246,7 @@ ${noticeHtml}${errorHtml}
 
   return renderLayout(
     'Pair E-Reader',
-    `<header><h1>BookOrbit E-Reader</h1></header>
+    `<header><h1>${escapeHtml(brand)}</h1></header>
 ${noticeHtml}${errorHtml}
 <h2>${escapeHtml(heading)}</h2>
 <div class="code-box" aria-label="Pairing code">${escapeHtml(model.code)}</div>
@@ -191,11 +257,11 @@ ${noticeHtml}${errorHtml}
 </ol>
 <p class="muted">${escapeHtml(expiryText)}</p>
 <div class="pair-actions">
-  <form method="POST" action="/ereader/pair/complete">
+  <form method="POST" action="${basePath}/pair/complete">
     <input type="hidden" name="_csrf" value="${escapeHtml(model.pairCsrfToken)}">
     <button type="submit" class="btn">${escapeHtml(primaryLabel)}</button>
   </form>
-  <form method="POST" action="/ereader/pair/cancel">
+  <form method="POST" action="${basePath}/pair/cancel">
     <input type="hidden" name="_csrf" value="${escapeHtml(model.pairCsrfToken)}">
     <button type="submit" class="btn btn-secondary">Get a New Code</button>
   </form>
@@ -204,13 +270,21 @@ ${noticeHtml}${errorHtml}
 }
 
 export function renderBrowsePage(model: EreaderBrowsePageModel): string {
+  const basePath = basePathForMode(model.mode);
+  const brand = brandTitleForMode(model.mode);
   const totalPages = Math.max(1, Math.ceil(model.total / model.pageSize));
+  const currentBrowseHref = buildBrowseHref(model.mode, {
+    libraryId: model.selectedLibraryId,
+    q: model.query,
+    sort: model.sort,
+    page: model.page,
+  });
 
   const libraryLinks = [
-    `<a class="chip${model.selectedLibraryId === undefined ? ' chip-active' : ''}" href="${escapeHtml(buildBrowseHref({ q: model.query, sort: model.sort }))}">All Libraries</a>`,
+    `<a class="chip${model.selectedLibraryId === undefined ? ' chip-active' : ''}" href="${escapeHtml(buildBrowseHref(model.mode, { q: model.query, sort: model.sort }))}">All Libraries</a>`,
     ...model.libraries.map((lib) => {
       const active = model.selectedLibraryId === lib.id;
-      const href = buildBrowseHref({ libraryId: lib.id, q: model.query, sort: model.sort });
+      const href = buildBrowseHref(model.mode, { libraryId: lib.id, q: model.query, sort: model.sort });
       return `<a class="chip${active ? ' chip-active' : ''}" href="${escapeHtml(href)}">${escapeHtml(lib.name)} (${lib.bookCount})</a>`;
     }),
   ].join('');
@@ -222,7 +296,7 @@ export function renderBrowsePage(model: EreaderBrowsePageModel): string {
   ];
   const sortHtml = sortOptions
     .map((option) => {
-      const href = buildBrowseHref({ libraryId: model.selectedLibraryId, q: model.query, sort: option.key });
+      const href = buildBrowseHref(model.mode, { libraryId: model.selectedLibraryId, q: model.query, sort: option.key });
       return `<a class="sort-link${model.sort === option.key ? ' sort-active' : ''}" href="${escapeHtml(href)}">${escapeHtml(option.label)}</a>`;
     })
     .join('');
@@ -230,8 +304,14 @@ export function renderBrowsePage(model: EreaderBrowsePageModel): string {
   const hiddenLibraryInput = model.selectedLibraryId !== undefined ? `<input type="hidden" name="libraryId" value="${model.selectedLibraryId}">` : '';
   const hiddenSortInput = model.sort !== 'recent' ? `<input type="hidden" name="sort" value="${escapeHtml(model.sort)}">` : '';
   const clearSearchLink = model.query
-    ? `<a class="btn btn-secondary btn-sm" href="${escapeHtml(buildBrowseHref({ libraryId: model.selectedLibraryId, sort: model.sort }))}">Clear</a>`
+    ? `<a class="btn btn-secondary btn-sm" href="${escapeHtml(buildBrowseHref(model.mode, { libraryId: model.selectedLibraryId, sort: model.sort }))}">Clear</a>`
     : '';
+
+  const noticeHtml = model.notice ? `<div class="banner">${escapeHtml(model.notice)}</div>` : '';
+  const errorHtml = model.error ? `<div class="banner">${escapeHtml(model.error)}</div>` : '';
+  const unavailableHtml =
+    model.mode === 'kindle' && model.kindleUnavailableReason ? `<div class="banner">${escapeHtml(model.kindleUnavailableReason)}</div>` : '';
+  const canSendToKindle = model.mode === 'kindle' && Boolean(model.kindleRecipientName) && !model.kindleUnavailableReason;
 
   const booksHtml =
     model.books.length === 0
@@ -242,45 +322,62 @@ export function renderBrowsePage(model: EreaderBrowsePageModel): string {
             const seriesText = book.seriesName ? `${book.seriesName}${book.seriesIndex ? ` #${book.seriesIndex}` : ''}` : '';
             const metaLine = seriesText ? `${authorsText} | ${seriesText}` : authorsText;
             const files = filterDownloadableFiles(book.files);
-            const downloadButtons = files
-              .map(
-                (file) =>
-                  `<a class="btn btn-sm" href="/ereader/books/${book.id}/download/${file.id}">Download ${escapeHtml(file.format.toUpperCase())}</a>`,
-              )
-              .join('');
+            const sendStatus = model.mode === 'kindle' ? model.sendStatusByBookId?.get(book.id) : undefined;
+            const sendStatusText = formatSendStatusText(sendStatus);
+            const sendStatusHtml = sendStatusText ? `<div class="send-status">${escapeHtml(sendStatusText)}</div>` : '';
+
+            let primaryActionsHtml = '';
+            if (model.mode === 'kindle') {
+              if (canSendToKindle && files.length > 0) {
+                const label = sendButtonLabelForStatus(sendStatus);
+                primaryActionsHtml = `<form method="POST" action="/kindle/books/${book.id}/send"><input type="hidden" name="_csrf" value="${escapeHtml(model.csrfToken)}"><input type="hidden" name="returnTo" value="${escapeHtml(currentBrowseHref)}"><button type="submit" class="btn btn-sm">${escapeHtml(label)}</button></form>`;
+              }
+            } else {
+              primaryActionsHtml = files
+                .map(
+                  (file) =>
+                    `<a class="btn btn-sm" href="/kobo/books/${book.id}/download/${file.id}">Download ${escapeHtml(file.format.toUpperCase())}</a>`,
+                )
+                .join('');
+            }
 
             return `<article class="book-card">
-  <div class="book-title"><a href="/ereader/books/${book.id}">${escapeHtml(book.title)}</a></div>
+  <div class="book-title"><a href="${basePath}/books/${book.id}">${escapeHtml(book.title)}</a></div>
   <div class="book-meta">${escapeHtml(metaLine)}</div>
-  <div class="book-links">${downloadButtons}<a class="btn btn-secondary btn-sm" href="/ereader/books/${book.id}">Details</a></div>
+  ${sendStatusHtml}
+  <div class="book-links">${primaryActionsHtml}<a class="btn btn-secondary btn-sm" href="${basePath}/books/${book.id}">Details</a></div>
 </article>`;
           })
           .join('');
 
   const prevLink =
     model.page > 1
-      ? `<a class="btn btn-secondary btn-sm" href="${escapeHtml(buildBrowseHref({ libraryId: model.selectedLibraryId, q: model.query, sort: model.sort, page: model.page - 1 }))}">&larr; Previous</a>`
+      ? `<a class="btn btn-secondary btn-sm" href="${escapeHtml(buildBrowseHref(model.mode, { libraryId: model.selectedLibraryId, q: model.query, sort: model.sort, page: model.page - 1 }))}">&larr; Previous</a>`
       : '<span class="muted">First page</span>';
 
   const nextLink =
     model.page < totalPages
-      ? `<a class="btn btn-secondary btn-sm" href="${escapeHtml(buildBrowseHref({ libraryId: model.selectedLibraryId, q: model.query, sort: model.sort, page: model.page + 1 }))}">Next &rarr;</a>`
+      ? `<a class="btn btn-secondary btn-sm" href="${escapeHtml(buildBrowseHref(model.mode, { libraryId: model.selectedLibraryId, q: model.query, sort: model.sort, page: model.page + 1 }))}">Next &rarr;</a>`
       : '<span class="muted">Last page</span>';
+
+  const recipientSubtitle =
+    model.mode === 'kindle' && model.kindleRecipientName ? ` &middot; Sending to: ${escapeHtml(model.kindleRecipientName)}` : '';
 
   return renderLayout(
     'Library',
     `<header>
   <div class="top-row">
-    <h1>BookOrbit E-Reader</h1>
-    <form method="POST" action="/ereader/logout" class="inline-form">
+    <h1>${escapeHtml(brand)}</h1>
+    <form method="POST" action="${basePath}/logout" class="inline-form">
       <input type="hidden" name="_csrf" value="${escapeHtml(model.csrfToken)}">
       <button type="submit" class="btn btn-secondary btn-sm">Sign Out</button>
     </form>
   </div>
-  <div class="muted">${escapeHtml(model.deviceName)} (${escapeHtml(model.username)})</div>
+  <div class="muted">${escapeHtml(model.deviceName)} (${escapeHtml(model.username)})${recipientSubtitle}</div>
 </header>
+${noticeHtml}${errorHtml}${unavailableHtml}
 <nav class="nav-row" aria-label="Libraries">${libraryLinks}</nav>
-<form method="GET" action="/ereader" class="search-form" role="search">
+<form method="GET" action="${basePath}" class="search-form" role="search">
   ${hiddenLibraryInput}${hiddenSortInput}
   <label for="ereader-q" class="muted" style="display:block;margin-bottom:4px">Search title, author, or series</label>
   <input id="ereader-q" type="search" name="q" value="${escapeHtml(model.query)}" class="search-input" maxlength="200" placeholder="Search books...">
@@ -300,15 +397,36 @@ ${booksHtml}
 
 export function renderBookDetailPage(model: EreaderBookDetailModel): string {
   const { book } = model;
+  const basePath = basePathForMode(model.mode);
+  const brand = brandTitleForMode(model.mode);
   const authorsText = book.authors.length > 0 ? book.authors.join(', ') : 'Unknown author';
   const seriesText = book.seriesName ? `${book.seriesName}${book.seriesIndex ? ` #${book.seriesIndex}` : ''}` : null;
   const files = filterDownloadableFiles(book.files);
-  const downloadsHtml =
-    files.length === 0
-      ? '<p class="muted">No downloadable ebook formats are available for this book.</p>'
-      : files
-          .map((file) => `<a class="btn" href="/ereader/books/${book.id}/download/${file.id}">Download ${escapeHtml(file.format.toUpperCase())}</a>`)
-          .join(' ');
+  const noticeHtml = model.notice ? `<div class="banner">${escapeHtml(model.notice)}</div>` : '';
+  const errorHtml = model.error ? `<div class="banner">${escapeHtml(model.error)}</div>` : '';
+  const unavailableHtml =
+    model.mode === 'kindle' && model.kindleUnavailableReason ? `<div class="banner">${escapeHtml(model.kindleUnavailableReason)}</div>` : '';
+  const sendStatusText = model.mode === 'kindle' ? formatSendStatusText(model.sendStatus) : null;
+  const sendStatusHtml = sendStatusText ? `<div class="send-status">${escapeHtml(sendStatusText)}</div>` : '';
+
+  let actionsHtml: string;
+  if (model.mode === 'kindle') {
+    if (files.length === 0) {
+      actionsHtml = '<p class="muted">No sendable ebook formats are available for this book.</p>';
+    } else if (model.kindleRecipientName && !model.kindleUnavailableReason) {
+      const label = sendButtonLabelForStatus(model.sendStatus);
+      actionsHtml = `<form method="POST" action="/kindle/books/${book.id}/send"><input type="hidden" name="_csrf" value="${escapeHtml(model.csrfToken)}"><input type="hidden" name="returnTo" value="${basePath}/books/${book.id}"><button type="submit" class="btn">${escapeHtml(label)}</button></form>`;
+    } else {
+      actionsHtml = '';
+    }
+  } else {
+    actionsHtml =
+      files.length === 0
+        ? '<p class="muted">No downloadable ebook formats are available for this book.</p>'
+        : files
+            .map((file) => `<a class="btn" href="/kobo/books/${book.id}/download/${file.id}">Download ${escapeHtml(file.format.toUpperCase())}</a>`)
+            .join(' ');
+  }
 
   const metaParts: string[] = [`<strong>Author:</strong> ${escapeHtml(authorsText)}`];
   if (seriesText) metaParts.push(`<strong>Series:</strong> ${escapeHtml(seriesText)}`);
@@ -318,19 +436,23 @@ export function renderBookDetailPage(model: EreaderBookDetailModel): string {
 
   const plainDescription = book.description ? stripHtmlTags(book.description) : '';
   const descriptionHtml = plainDescription ? `<div class="desc">${escapeHtml(plainDescription)}</div>` : '';
+  const recipientSubtitle =
+    model.mode === 'kindle' && model.kindleRecipientName ? ` &middot; Sending to: ${escapeHtml(model.kindleRecipientName)}` : '';
 
   return renderLayout(
     book.title,
     `<header>
   <div class="top-row">
-    <h1>BookOrbit E-Reader</h1>
+    <h1>${escapeHtml(brand)}</h1>
     <a class="btn btn-secondary btn-sm" href="${escapeHtml(model.backHref)}">&larr; Back to Library</a>
   </div>
-  <div class="muted">${escapeHtml(model.deviceName)} (${escapeHtml(model.username)})</div>
+  <div class="muted">${escapeHtml(model.deviceName)} (${escapeHtml(model.username)})${recipientSubtitle}</div>
 </header>
+${noticeHtml}${errorHtml}${unavailableHtml}
 <h2>${escapeHtml(book.title)}</h2>
 <div class="detail-meta">${metaParts.map((part) => `<div>${part}</div>`).join('')}</div>
-<div class="actions">${downloadsHtml}</div>
+${sendStatusHtml}
+${actionsHtml ? `<div class="actions">${actionsHtml}</div>` : ''}
 ${descriptionHtml}`,
   );
 }

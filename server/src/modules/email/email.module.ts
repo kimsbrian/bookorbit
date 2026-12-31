@@ -82,6 +82,14 @@ import { SystemMailService } from './system-mail.service';
     SystemMailService,
     EmailChannelAdapter,
   ],
-  exports: [EmailSendOrchestrator, EmailTransportService, EmailEncryptionService, SystemMailService],
+  exports: [
+    EmailSendOrchestrator,
+    EmailPreferencesService,
+    EmailRecipientService,
+    EmailSendLogService,
+    EmailTransportService,
+    EmailEncryptionService,
+    SystemMailService,
+  ],
 })
 export class EmailModule {}

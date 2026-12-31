@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 
-import { EREADER_FULL_SITE_COOKIE_NAME, isEreaderBrowserUserAgent } from './ereader.constants';
+import { EREADER_FULL_SITE_COOKIE_NAME, detectEreaderRedirectTarget } from './ereader.constants';
 import type { EreaderSettingsService } from './ereader-settings.service';
 
 const AUTO_REDIRECT_PATHS = new Set(['/', '/login']);
@@ -17,9 +17,9 @@ function acceptsHtml(acceptHeader: string | string[] | undefined): boolean {
 }
 
 /**
- * Convenience redirect sending dedicated Kindle/Kobo/e-ink browsers from `/` or `/login`
- * straight to `/ereader` before the Vue SPA shell loads. Never affects API, sync, or non-HTML
- * traffic, and respects `/?full=1` so users can still reach the full web app if desired.
+ * Convenience redirect sending dedicated Kindle browsers to `/kindle` and Kobo/other e-ink
+ * browsers to `/kobo` from `/` or `/login` before the Vue SPA shell loads. Never affects API,
+ * sync, or non-HTML traffic, and respects `/?full=1` so users can still reach the full web app.
  */
 export function registerEreaderAutoRedirectHook(fastify: FastifyInstance, settingsService: Pick<EreaderSettingsService, 'getSettings'>): void {
   fastify.addHook('onRequest', async (request, reply) => {
@@ -31,7 +31,8 @@ export function registerEreaderAutoRedirectHook(fastify: FastifyInstance, settin
     if (!AUTO_REDIRECT_PATHS.has(pathname)) return;
 
     const userAgent = typeof request.headers['user-agent'] === 'string' ? request.headers['user-agent'] : undefined;
-    if (!isEreaderBrowserUserAgent(userAgent)) return;
+    const targetPath = detectEreaderRedirectTarget(userAgent);
+    if (!targetPath) return;
     if (!acceptsHtml(request.headers.accept)) return;
 
     const queryString = queryIndex === -1 ? '' : rawUrl.slice(queryIndex + 1);
@@ -53,6 +54,6 @@ export function registerEreaderAutoRedirectHook(fastify: FastifyInstance, settin
 
     reply.header('Vary', 'User-Agent');
     reply.header('Cache-Control', 'no-store, max-age=0');
-    return reply.status(302).redirect('/ereader');
+    return reply.status(302).redirect(targetPath);
   });
 }

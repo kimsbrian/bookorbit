@@ -46,7 +46,8 @@ export class EreaderSettingsService {
       enabled: stored.enabled,
       autoRedirect: stored.autoRedirect,
       sessionDays: stored.sessionDays,
-      portalUrl: `${baseUrl}/ereader`,
+      kindleUrl: `${baseUrl}/kindle`,
+      koboUrl: `${baseUrl}/kobo`,
       pairUrl: `${baseUrl}/pair`,
     };
   }

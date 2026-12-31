@@ -61,6 +61,10 @@ export class EmailSendLogService implements OnApplicationBootstrap {
     return this.repo.findUnresolvedFailures(user.id, new Date(Date.now() - ATTENTION_WINDOW_MS), ATTENTION_LIMIT);
   }
 
+  findLatestByBookIds(userId: number, recipientId: number, recipientEmail: string, bookIds: readonly number[]) {
+    return this.repo.findLatestByBookIds(userId, recipientId, recipientEmail, bookIds);
+  }
+
   async findAllAdmin(page: number, size: number) {
     return this.repo.findAll(size, page * size);
   }

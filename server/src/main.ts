@@ -88,7 +88,7 @@ async function bootstrap() {
   app.useWebSocketAdapter(new IoAdapter(app));
 
   app.setGlobalPrefix('api/v1', {
-    exclude: ['api/kobo/:deviceToken/{*path}', 'api/v3/{*path}', 'api/UserStorage/{*path}', 'ereader', 'ereader/{*path}', 'kindle'],
+    exclude: ['api/kobo/:deviceToken/{*path}', 'api/v3/{*path}', 'api/UserStorage/{*path}', 'kindle', 'kindle/{*path}', 'kobo', 'kobo/{*path}'],
   });
 
   try {
@@ -135,7 +135,13 @@ async function bootstrap() {
     const adapterAny = adapter as any;
     adapterAny.setNotFoundHandler = (nestHandler: (req: unknown, res: unknown) => void) => {
       fastify.setNotFoundHandler(async (request, reply) => {
-        if (request.url.startsWith('/api') || request.url === '/ereader' || request.url.startsWith('/ereader/') || request.url === '/kindle') {
+        if (
+          request.url.startsWith('/api') ||
+          request.url === '/kindle' ||
+          request.url.startsWith('/kindle/') ||
+          request.url === '/kobo' ||
+          request.url.startsWith('/kobo/')
+        ) {
           return nestHandler(request, reply);
         }
         if (!shouldServeSpaFallback(request.url)) {
