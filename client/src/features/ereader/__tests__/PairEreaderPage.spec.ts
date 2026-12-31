@@ -38,7 +38,7 @@ describe('PairEreaderPage.vue', () => {
   })
 
   it('shows disabled notice when the e-reader portal is turned off', async () => {
-    apiMock.mockResolvedValueOnce(
+    apiMock.mockReturnValueOnce(
       jsonResponse({
         enabled: false,
         sessionDays: 90,
