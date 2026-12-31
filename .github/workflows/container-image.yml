@@ -70,7 +70,7 @@ jobs:
             echo "update_main=true" >> "$GITHUB_OUTPUT"
           else
             SOURCE_SHA="$GH_SHA"
-            echo "update_main=false" >> "$GITHUB_OUTPUT"
+            echo "update_main=true" >> "$GITHUB_OUTPUT"
           fi
           SOURCE_SHA_SHORT="${SOURCE_SHA:0:12}"
           {
