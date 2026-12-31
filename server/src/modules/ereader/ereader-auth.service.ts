@@ -454,6 +454,9 @@ export class EreaderAuthService {
     if (actor.provisioningMethod === 'shared') {
       throw new ForbiddenException('Shared accounts cannot pair e-reader devices');
     }
+    if (!actor.isSuperuser && !actor.permissions.includes(Permission.LibraryDownload)) {
+      throw new ForbiddenException('Download permission is required to pair an e-reader device');
+    }
   }
 
   private requireNormalizedCode(rawCode: string): string {

@@ -28,7 +28,7 @@ function makeUser(overrides: Partial<RequestUser> = {}): RequestUser {
     settings: {},
     avatarUrl: null,
     provisioningMethod: 'oidc',
-    permissions: [],
+    permissions: [Permission.LibraryDownload],
     contentFilters: { maxAgeRating: null, blockedTags: [], blockedGenres: [] },
     ...overrides,
   };
@@ -180,10 +180,14 @@ describe('EreaderAuthService', () => {
   });
 
   describe('approvePairingCode and denyPairingCode', () => {
-    it('blocks shared accounts from approving pairings', async () => {
+    it('blocks shared accounts and accounts without LibraryDownload from approving pairings', async () => {
       const shared = makeUser({ provisioningMethod: 'shared' });
       await expect(service.approvePairingCode('ABCD-2345', 'Kindle', shared)).rejects.toThrow(ForbiddenException);
       await expect(service.lookupPairingCode('ABCD-2345', shared)).rejects.toThrow(ForbiddenException);
+
+      const noDownload = makeUser({ permissions: [] });
+      await expect(service.approvePairingCode('ABCD-2345', 'Kindle', noDownload)).rejects.toThrow(ForbiddenException);
+      await expect(service.lookupPairingCode('ABCD-2345', noDownload)).rejects.toThrow(ForbiddenException);
     });
 
     it('rejects malformed, missing, and already-processed pairing codes', async () => {

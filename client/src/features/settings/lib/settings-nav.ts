@@ -446,7 +446,11 @@ export const SETTINGS_NAV: readonly SettingsNavGroup[] = [
         descriptionKey: 'settings.nav.descriptions.ereader',
         icon: BookOpen,
         keywords: 'ereader kindle kobo browser portal pair lightweight e-ink',
-        isVisible: (context) => !context.isDemoRestricted,
+        isVisible: (context) =>
+          !context.isDemoRestricted &&
+          (context.isSuperuser ||
+            context.permissions.includes(Permission.LibraryDownload) ||
+            context.permissions.includes(Permission.ManageAppSettings)),
       },
       {
         id: 'email',

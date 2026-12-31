@@ -15,7 +15,7 @@ import {
 } from '@nestjs/common';
 import { RouteConfig } from '@nestjs/platform-fastify';
 import { Throttle } from '@nestjs/throttler';
-import { isAudioFormat } from '@bookorbit/types';
+import { isAudioFormat, Permission } from '@bookorbit/types';
 import { createReadStream } from 'fs';
 import { mkdtemp, rm, stat } from 'fs/promises';
 import { tmpdir } from 'os';
@@ -317,6 +317,14 @@ export class EreaderPortalController {
 
     if (fileId <= 0) {
       throw new BadRequestException('Invalid file ID');
+    }
+
+    if (!session.user.isSuperuser && !session.user.permissions.includes(Permission.LibraryDownload)) {
+      return this.sendHtml(
+        reply,
+        renderErrorPage('Downloads Disabled', 'Your account does not have permission to download books.', `/ereader/books/${bookId}`, 'Back to Book'),
+        403,
+      );
     }
 
     await this.opdsBookService.validateBookAccess(bookId, session.user.id, session.user.isSuperuser, session.user.contentFilters);
