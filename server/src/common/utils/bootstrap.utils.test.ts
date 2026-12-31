@@ -11,8 +11,6 @@ import {
   buildHelmetOptions,
   buildEmptyJsonBodyStream,
   registerEmptyBodyContentTypeParser,
-  parseFormUrlEncodedBody,
-  registerFormUrlEncodedContentTypeParser,
   applyDeclaredBodyLimit,
   applyDeclaredCompressionOptOut,
   registerDeclaredCompressionOptOuts,
@@ -685,31 +683,5 @@ describe('registerDeclaredCompressionOptOuts (integration)', () => {
 
       expect(response.headers['content-encoding']).toBe('gzip');
     });
-  });
-});
-
-describe('registerFormUrlEncodedContentTypeParser', () => {
-  it('parses single form fields and preserves duplicate keys as arrays for ambiguity checks', () => {
-    expect(parseFormUrlEncodedBody('token=abc123&decision=approve')).toEqual({ token: 'abc123', decision: 'approve' });
-    expect(parseFormUrlEncodedBody('decision=approve&decision=deny')).toEqual({ decision: ['approve', 'deny'] });
-  });
-
-  it('registers application/x-www-form-urlencoded parsing on Fastify without external plugins', async () => {
-    const app = Fastify();
-    registerFormUrlEncodedContentTypeParser(app);
-    app.post('/confirm', (req) => req.body);
-    try {
-      await app.ready();
-      const response = await app.inject({
-        method: 'POST',
-        url: '/confirm',
-        headers: { 'content-type': 'application/x-www-form-urlencoded' },
-        payload: 'token=tok-1&decision=approve',
-      });
-      expect(response.statusCode).toBe(200);
-      expect(response.json()).toEqual({ token: 'tok-1', decision: 'approve' });
-    } finally {
-      await app.close();
-    }
   });
 });

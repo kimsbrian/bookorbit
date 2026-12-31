@@ -348,6 +348,7 @@ async function buildHarness(options?: {
     relayService: module.get(OidcRelayService),
     relayController: module.get(OidcRelayController),
     oidcService: module.get(OidcService),
+    discovery,
     tokenClient,
     tokenValidator,
     authService,
@@ -596,6 +597,173 @@ describe('OIDC mobile callback relay', () => {
 
       expect(harness.tokenClient.exchangeCode).toHaveBeenNthCalledWith(1, expect.objectContaining({ code: 'google-code-B' }));
       expect(harness.tokenClient.exchangeCode).toHaveBeenNthCalledWith(2, expect.objectContaining({ code: 'google-code-A' }));
+    });
+
+    it('supports concurrent logins sharing the same browser-binding cookie without cross-transaction authorization or forged-callback disruption', async () => {
+      const harness = await buildHarness();
+      const pkceA = makePkce('same-browser-A-'.padEnd(50, 'a'));
+      const pkceB = makePkce('same-browser-B-'.padEnd(50, 'b'));
+      const startA = await harness.oidcService.generateState('google');
+      const startB = await harness.oidcService.generateState('google');
+
+      // Login A starts in browser and receives a fresh 256-bit browser-binding cookie
+      const authReplyA = makeReply();
+      const queryA = new URLSearchParams({
+        response_type: 'code',
+        client_id: 'google-web-client-id.apps.googleusercontent.com',
+        scope: 'openid profile email',
+        redirect_uri: NATIVE_REDIRECT_URI,
+        state: startA.state,
+        nonce: 'nonce-same-A',
+        code_challenge: pkceA.codeChallenge,
+        code_challenge_method: 'S256',
+      });
+      await harness.relayService.handleAuthorize(makeRequest({ url: `/api/v1/auth/oidc/relay/authorize?${queryA.toString()}` }), authReplyA.reply);
+      const cookieA = authReplyA.cookies['__Host-bookorbit_oidc_relay'];
+      expect(cookieA).toBeDefined();
+      const upstreamStateA = new URL(authReplyA.redirectUrl!).searchParams.get('state')!;
+
+      // Login B starts in the SAME browser presenting cookieA and reuses it without breaking Login A
+      const authReplyB = makeReply();
+      const queryB = new URLSearchParams({
+        response_type: 'code',
+        client_id: 'google-web-client-id.apps.googleusercontent.com',
+        scope: 'openid profile email',
+        redirect_uri: NATIVE_REDIRECT_URI,
+        state: startB.state,
+        nonce: 'nonce-same-B',
+        code_challenge: pkceB.codeChallenge,
+        code_challenge_method: 'S256',
+      });
+      await harness.relayService.handleAuthorize(
+        makeRequest({
+          url: `/api/v1/auth/oidc/relay/authorize?${queryB.toString()}`,
+          cookies: { '__Host-bookorbit_oidc_relay': cookieA.value },
+        }),
+        authReplyB.reply,
+      );
+      const cookieB = authReplyB.cookies['__Host-bookorbit_oidc_relay'];
+      expect(cookieB.value).toBe(cookieA.value);
+      const upstreamStateB = new URL(authReplyB.redirectUrl!).searchParams.get('state')!;
+
+      // A forged/invalid callback hitting the same browser must NOT clear the browser-binding cookie
+      const forgedReply = makeReply();
+      await harness.relayService.handleUpstreamCallback(
+        makeRequest({
+          url: '/api/v1/auth/oidc/relay/callback?code=evil&state=nonexistent-state',
+          cookies: { '__Host-bookorbit_oidc_relay': cookieA.value },
+        }),
+        forgedReply.reply,
+      );
+      expect(forgedReply.statusCode).toBe(400);
+      expect(forgedReply.cookies['__Host-bookorbit_oidc_relay']).toBeUndefined();
+
+      // Both upstream callbacks succeed independently with the shared browser cookie
+      const cbReplyA = makeReply();
+      await harness.relayService.handleUpstreamCallback(
+        makeRequest({
+          url: `/api/v1/auth/oidc/relay/callback?code=google-same-A&state=${encodeURIComponent(upstreamStateA)}`,
+          cookies: { '__Host-bookorbit_oidc_relay': cookieA.value },
+        }),
+        cbReplyA.reply,
+      );
+      expect(cbReplyA.statusCode).toBe(200);
+      const confirmTokenA = cbReplyA.body.match(/name="token" value="([^"]+)"/)![1];
+
+      const cbReplyB = makeReply();
+      await harness.relayService.handleUpstreamCallback(
+        makeRequest({
+          url: `/api/v1/auth/oidc/relay/callback?code=google-same-B&state=${encodeURIComponent(upstreamStateB)}`,
+          cookies: { '__Host-bookorbit_oidc_relay': cookieA.value },
+        }),
+        cbReplyB.reply,
+      );
+      expect(cbReplyB.statusCode).toBe(200);
+      const confirmTokenB = cbReplyB.body.match(/name="token" value="([^"]+)"/)![1];
+      expect(confirmTokenA).not.toBe(confirmTokenB);
+
+      // Approving A does NOT clear the cookie for in-flight B
+      const confirmReplyA = makeReply();
+      await harness.relayService.handleConfirmation(
+        makeRequest({
+          body: { token: confirmTokenA, decision: 'approve' },
+          cookies: { '__Host-bookorbit_oidc_relay': cookieA.value },
+        }),
+        confirmReplyA.reply,
+      );
+      expect(confirmReplyA.statusCode).toBe(303);
+      expect(confirmReplyA.cookies['__Host-bookorbit_oidc_relay']).toBeUndefined();
+      const relayCodeA = new URL(confirmReplyA.redirectUrl!).searchParams.get('code')!;
+
+      const confirmReplyB = makeReply();
+      await harness.relayService.handleConfirmation(
+        makeRequest({
+          body: { token: confirmTokenB, decision: 'approve' },
+          cookies: { '__Host-bookorbit_oidc_relay': cookieA.value },
+        }),
+        confirmReplyB.reply,
+      );
+      expect(confirmReplyB.statusCode).toBe(303);
+      const relayCodeB = new URL(confirmReplyB.redirectUrl!).searchParams.get('code')!;
+
+      // Even though both shared the same browser cookie, A's relay code cannot redeem B's transaction
+      await expect(
+        harness.relayService.redeemRelayCode({
+          relayCode: relayCodeA,
+          state: startB.state,
+          codeVerifier: pkceB.codeVerifier,
+          nonce: 'nonce-same-B',
+          redirectUri: NATIVE_REDIRECT_URI,
+          providerId: 1,
+          issuer: 'https://accounts.google.com',
+          clientId: 'google-web-client-id.apps.googleusercontent.com',
+        }),
+      ).rejects.toThrow(UnauthorizedException);
+
+      // And B still redeems cleanly with its own code, state, nonce, and PKCE verifier
+      await harness.oidcService.handleCallback(
+        { code: relayCodeB, codeVerifier: pkceB.codeVerifier, redirectUri: NATIVE_REDIRECT_URI, nonce: 'nonce-same-B', state: startB.state },
+        makeReply().reply,
+      );
+      expect(harness.tokenClient.exchangeCode).toHaveBeenCalledWith(expect.objectContaining({ code: 'google-same-B' }));
+    });
+
+    it('preserves provider discovery query parameters on web passthrough and bypasses relay for account linking and claim preview', async () => {
+      const harness = await buildHarness();
+      harness.discovery.getDiscoveryDoc.mockResolvedValue({
+        issuer: 'https://accounts.google.com',
+        authorizationEndpoint: 'https://accounts.google.com/o/oauth2/v2/auth?p=custom_policy&tenant=home',
+        tokenEndpoint: 'https://accounts.google.com/token',
+        jwksUri: 'https://accounts.google.com/jwks',
+        userinfoEndpoint: 'https://accounts.google.com/userinfo',
+      });
+
+      // Web login passes through with existing discovery query params intact
+      const start = await harness.oidcService.generateState('google');
+      const { codeChallenge } = makePkce();
+      const query = new URLSearchParams({
+        response_type: 'code',
+        client_id: 'google-web-client-id.apps.googleusercontent.com',
+        scope: 'openid profile email',
+        redirect_uri: WEB_REDIRECT_URI,
+        state: start.state,
+        nonce: 'web-nonce-custom',
+        code_challenge: codeChallenge,
+        code_challenge_method: 'S256',
+      });
+      const reply = makeReply();
+      await harness.relayService.handleAuthorize(makeRequest({ url: `/api/v1/auth/oidc/relay/authorize?${query.toString()}` }), reply.reply);
+      const upstream = new URL(reply.redirectUrl!);
+      expect(upstream.searchParams.get('p')).toBe('custom_policy');
+      expect(upstream.searchParams.get('tenant')).toBe('home');
+      expect(upstream.searchParams.get('redirect_uri')).toBe(WEB_REDIRECT_URI);
+
+      // Account linking and claim preview return upstream authorizationEndpoint directly (bypass relay)
+      const linkStart = await harness.oidcService.generateLinkState(42, 'google');
+      expect(linkStart.authorizationEndpoint).toBe('https://accounts.google.com/o/oauth2/v2/auth?p=custom_policy&tenant=home');
+
+      const previewStart = await harness.oidcService.generatePreviewState('google');
+      expect(previewStart.authorizationEndpoint).toBe('https://accounts.google.com/o/oauth2/v2/auth?p=custom_policy&tenant=home');
     });
   });
 

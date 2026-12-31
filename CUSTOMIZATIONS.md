@@ -234,32 +234,32 @@ Google Web OAuth clients reject custom-scheme redirect URIs such as `bookorbit:/
 **Implemented fork behavior:**
 
 1. **Opt-in per-provider setting (`mobileCallbackRelay`, default `false`)**:
-   - Stored in `app_settings` under private key `oidc_mobile_callback_relay_providers` (excluded from `listPublic()`) and hydrated transparently on `OidcProviderConfig` via `OidcProviderService`, avoiding fork-only Drizzle schema migrations.
+   - Stored as numeric provider IDs in `app_settings` under private key `oidc_mobile_callback_relay_providers` (excluded from `listPublic()`) and hydrated transparently on `OidcProviderConfig` via `OidcProviderService`, avoiding fork-only Drizzle schema migrations while preventing recreated providers with the same slug from inheriting stale relay settings.
    - Configurable in `OidcSettings.vue` ("Enable mobile OAuth callback relay"), which displays the HTTPS callback URI (`https://<host>/api/v1/auth/oidc/relay/callback`) alongside the existing web callback when enabled.
 2. **Server-mediated OIDC relay (`server/src/modules/auth/oidc/oidc-relay.{controller,service,repository}.ts`)**:
-   - `POST /api/v1/auth/oidc/:slug/state` returns `${APP_URL}/api/v1/auth/oidc/relay/authorize` when `mobileCallbackRelay` is enabled.
+   - `POST /api/v1/auth/oidc/:slug/state` returns `${APP_URL}/api/v1/auth/oidc/relay/authorize` when `mobileCallbackRelay` is enabled. Account linking (`/link-state`) and claim preview (`/preview-state`) always return the upstream authorization endpoint directly and bypass the relay.
    - `GET /api/v1/auth/oidc/relay/authorize` validates `state`, `client_id`, `scope` (subset of configured provider scopes), PKCE `S256` challenge, duplicate/oversized params, and strictly dispatches on `redirect_uri`:
-     - Exact web callback (`${APP_URL}/oauth2-callback`): redirects directly to the upstream IdP with zero extra prompts or cookies (preserving existing web login).
-     - Exact mobile callback (`NATIVE_REDIRECT_URI`, default `bookorbit://oauth2-callback`): atomically marks the login state `relayBound: true`, creates a 5-minute AES-256-GCM encrypted transaction in `oidc_states` under `oidc_relay:v1:auth:*`, sets an `HttpOnly` `SameSite=Lax` browser-binding cookie (`__Host-bookorbit_oidc_relay` on HTTPS), and redirects to Google with `${APP_URL}/api/v1/auth/oidc/relay/callback` and Absorb's original PKCE `S256` challenge and `nonce`.
-   - `GET /api/v1/auth/oidc/relay/callback` validates and consumes the upstream state and browser-binding cookie, stores the encrypted Google code under `oidc_relay:v1:confirm:*` (2-minute TTL), and renders a minimal JS-free authorization confirmation page explaining the custom-scheme handoff with strict `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, and `Content-Security-Policy` (`form-action 'self' <nativeScheme>:`).
-   - `POST /api/v1/auth/oidc/relay/confirm` validates and consumes the confirmation token and browser-binding cookie, clears the cookie, and either redirects with `error=access_denied` (on cancel) or issues a 256-bit opaque single-use relay code stored hashed under `oidc_relay:v1:code:*` (60-second TTL) and redirects to `bookorbit://oauth2-callback?code=<relayCode>&state=<originalState>`.
+     - Exact web callback (`${APP_URL}/oauth2-callback`): redirects directly to the upstream IdP (preserving any discovery query parameters) with zero extra prompts or cookies.
+     - Exact mobile callback (`NATIVE_REDIRECT_URI`, default `bookorbit://oauth2-callback`): atomically marks the login state `relayBound: true`, creates a 5-minute AES-256-GCM encrypted transaction in `oidc_states` under `oidc_relay:v1:auth:*` (with the 500-transaction cap enforced atomically via a transaction-scoped PostgreSQL advisory lock), sets or reuses a valid 256-bit `HttpOnly` `SameSite=Lax` browser-binding cookie (`__Host-bookorbit_oidc_relay` on HTTPS), and redirects to Google with `${APP_URL}/api/v1/auth/oidc/relay/callback` and Absorb's original PKCE `S256` challenge and `nonce`.
+   - `GET /api/v1/auth/oidc/relay/callback` validates and consumes the upstream state and verifies the browser-binding cookie, stores the encrypted Google code under `oidc_relay:v1:confirm:*` (2-minute TTL), and renders a minimal JS-free authorization confirmation page explaining the custom-scheme handoff with strict `Cache-Control: no-store`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, and `Content-Security-Policy` (`form-action 'self' <nativeScheme>:`).
+   - `POST /api/v1/auth/oidc/relay/confirm` (capped at 16 KiB via `@RouteConfig({ bodyLimit })`, reusing NestJS `FastifyAdapter`'s built-in `application/x-www-form-urlencoded` parser) validates and consumes the confirmation token and browser-binding cookie, and either redirects with `error=access_denied` (on cancel) or issues a 256-bit opaque single-use relay code stored hashed under `oidc_relay:v1:code:*` (60-second TTL) and redirects to `bookorbit://oauth2-callback?code=<relayCode>&state=<originalState>`.
    - `POST /api/v1/auth/oidc/callback` atomically redeems the relay code, verifies `providerId`, `issuer`, `clientId`, `originalState`, `nonce`, `redirectUri`, and RFC 7636 PKCE `S256` verifier, then exchanges Google's original authorization code with Absorb's original verifier and BookOrbit's HTTPS relay callback URI before running existing ID token, UserInfo `sub`, linking, and JWT session issuance.
 3. **Reusable ephemeral credential primitives & log redaction**:
    - `server/src/modules/auth/ephemeral-credential.utils.ts` provides purpose-bound secret generation, domain-separated hashing, constant-time comparison, HKDF key derivation, and PKCE S256 verification (reusable for future `/ereader` device pairing while keeping flows isolated).
-   - `server/src/common/utils/log-url.utils.ts` and `server/src/common/logger.config.ts` redact `code`, `state`, `nonce`, `code_verifier`, and `refreshToken` from HTTP request logs.
-   - `server/src/common/utils/bootstrap.utils.ts` registers a bounded `application/x-www-form-urlencoded` content-type parser for the confirmation POST form without external dependencies.
+   - `server/src/common/utils/log-url.utils.ts` and `server/src/common/logger.config.ts` redact `code`, `state`, `nonce`, `code_verifier`, `refreshToken`, `res.headers.location`, and `res.headers["set-cookie"]` from HTTP request/response logs.
 
 **Database schema impact:**
 
-- None. Reuses existing `oidc_states` (with `oidc_relay:v1:*` namespace isolation and daily cleanup via `OidcCleanupService`) and `app_settings` (with `oidc_mobile_callback_relay_providers` hidden from public settings).
+- None. Reuses existing `oidc_states` (with `oidc_relay:v1:*` namespace isolation, `ON DELETE CASCADE` on `provider_id`, and daily cleanup via `OidcCleanupService`) and `app_settings` (with `oidc_mobile_callback_relay_providers` hidden from public settings).
 
 **Regression tests:**
 
 - `server/src/modules/auth/ephemeral-credential.utils.test.ts`
 - `server/src/modules/auth/oidc/oidc-relay.service.test.ts`
+- `server/src/modules/auth/oidc/oidc-relay.http.test.ts` (HTTP-level Fastify + `SensitiveEndpointThrottlerGuard` + `GlobalExceptionFilter` integration)
+- `server/test/oidc-relay.e2e-spec.ts` (PostgreSQL-backed transaction, concurrency, expiry, advisory-lock cap, rollback, cascade, and provider lifecycle integration)
 - `server/src/modules/app-settings/oidc-provider.service.test.ts`
 - `server/src/common/utils/log-url.utils.test.ts`
-- `server/src/common/utils/bootstrap.utils.test.ts`
 - `client/src/features/settings/__tests__/OidcSettings.spec.ts`
 
 **Upstream retirement criteria:**

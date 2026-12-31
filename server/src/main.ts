@@ -26,7 +26,6 @@ import {
   registerDeclaredBodyLimits,
   registerDeclaredCompressionOptOuts,
   registerEmptyBodyContentTypeParser,
-  registerFormUrlEncodedContentTypeParser,
   shouldInjectEmptyJsonBody,
   shouldServeSpaFallback,
 } from './common/utils/bootstrap.utils';
@@ -66,7 +65,6 @@ async function bootstrap() {
   });
   // Reverse proxies can forward empty mutating requests with chunked transfer or an unsupported content type.
   registerEmptyBodyContentTypeParser(standardFastify);
-  registerFormUrlEncodedContentTypeParser(standardFastify);
 
   if (auth.publicDemo) {
     fastify.addHook('onSend', (request, reply, _payload, done) => {

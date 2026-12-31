@@ -34,30 +34,30 @@ export class OidcProviderService {
   ) {}
 
   async findAll(): Promise<OidcProviderWithRelay[]> {
-    const [providers, relaySlugs] = await Promise.all([this.repo.findAll(), this.readRelayEnabledSlugs()]);
-    return providers.map((provider) => this.withRelayFlag(provider, relaySlugs));
+    const [providers, relayProviderIds] = await Promise.all([this.repo.findAll(), this.readRelayEnabledProviderIds()]);
+    return providers.map((provider) => this.withRelayFlag(provider, relayProviderIds));
   }
 
   async findEnabled(): Promise<OidcProviderWithRelay[]> {
-    const [providers, relaySlugs] = await Promise.all([this.repo.findEnabled(), this.readRelayEnabledSlugs()]);
-    return providers.map((provider) => this.withRelayFlag(provider, relaySlugs));
+    const [providers, relayProviderIds] = await Promise.all([this.repo.findEnabled(), this.readRelayEnabledProviderIds()]);
+    return providers.map((provider) => this.withRelayFlag(provider, relayProviderIds));
   }
 
   async findBySlugOrFail(slug: string): Promise<OidcProviderWithRelay> {
-    const [provider, relaySlugs] = await Promise.all([this.repo.findBySlug(slug), this.readRelayEnabledSlugs()]);
+    const [provider, relayProviderIds] = await Promise.all([this.repo.findBySlug(slug), this.readRelayEnabledProviderIds()]);
     if (!provider) throw new NotFoundException(`OIDC provider '${slug}' not found`);
-    return this.withRelayFlag(provider, relaySlugs);
+    return this.withRelayFlag(provider, relayProviderIds);
   }
 
   async findByIdOrFail(id: number): Promise<OidcProviderWithRelay> {
-    const [provider, relaySlugs] = await Promise.all([this.repo.findById(id), this.readRelayEnabledSlugs()]);
+    const [provider, relayProviderIds] = await Promise.all([this.repo.findById(id), this.readRelayEnabledProviderIds()]);
     if (!provider) throw new NotFoundException(`OIDC provider #${id} not found`);
-    return this.withRelayFlag(provider, relaySlugs);
+    return this.withRelayFlag(provider, relayProviderIds);
   }
 
   async findByIssuerUri(issuerUri: string): Promise<OidcProviderWithRelay | undefined> {
-    const [provider, relaySlugs] = await Promise.all([this.repo.findByIssuerUri(issuerUri), this.readRelayEnabledSlugs()]);
-    return provider ? this.withRelayFlag(provider, relaySlugs) : undefined;
+    const [provider, relayProviderIds] = await Promise.all([this.repo.findByIssuerUri(issuerUri), this.readRelayEnabledProviderIds()]);
+    return provider ? this.withRelayFlag(provider, relayProviderIds) : undefined;
   }
 
   async create(data: {
@@ -82,7 +82,7 @@ export class OidcProviderService {
     const created = await this.repo.create(providerData);
     const enabled = mobileCallbackRelay === true;
     if (enabled) {
-      await this.setRelayEnabledForSlug(created.slug, true);
+      await this.setRelayEnabledForProviderId(created.id, true);
     }
     return { ...created, mobileCallbackRelay: enabled };
   }
@@ -109,7 +109,7 @@ export class OidcProviderService {
 
     let effectiveRelay = provider.mobileCallbackRelay;
     if (mobileCallbackRelay !== undefined) {
-      await this.setRelayEnabledForSlug(slug, mobileCallbackRelay);
+      await this.setRelayEnabledForProviderId(provider.id, mobileCallbackRelay);
       effectiveRelay = mobileCallbackRelay;
     }
     return { ...updated, mobileCallbackRelay: effectiveRelay };
@@ -123,9 +123,7 @@ export class OidcProviderService {
     }
     const removed = await this.repo.remove(provider.id);
     if (!removed) throw new NotFoundException(`OIDC provider '${slug}' not found`);
-    if (provider.mobileCallbackRelay) {
-      await this.setRelayEnabledForSlug(slug, false);
-    }
+    await this.setRelayEnabledForProviderId(provider.id, false);
   }
 
   async reorder(orderedSlugs: string[]) {
@@ -247,18 +245,18 @@ export class OidcProviderService {
     }
   }
 
-  private withRelayFlag(provider: OidcProvider, relaySlugs: Set<string>): OidcProviderWithRelay {
-    return { ...provider, mobileCallbackRelay: relaySlugs.has(provider.slug) };
+  private withRelayFlag(provider: OidcProvider, relayProviderIds: Set<number>): OidcProviderWithRelay {
+    return { ...provider, mobileCallbackRelay: relayProviderIds.has(provider.id) };
   }
 
-  private async readRelayEnabledSlugs(): Promise<Set<string>> {
+  private async readRelayEnabledProviderIds(): Promise<Set<number>> {
     if (!this.appSettingsRepo) return new Set();
     const row = await this.appSettingsRepo.findByKey(APP_SETTING_KEYS.OIDC_MOBILE_CALLBACK_RELAY_PROVIDERS);
     if (!row?.value) return new Set();
     try {
       const parsed: unknown = JSON.parse(row.value);
       if (Array.isArray(parsed)) {
-        return new Set(parsed.filter((item): item is string => typeof item === 'string' && item.length > 0));
+        return new Set(parsed.filter((item): item is number => typeof item === 'number' && Number.isInteger(item) && item > 0));
       }
     } catch {
       this.logger.warn('[oidc_provider.relay_config] [fail] error="invalid JSON stored" - falling back to disabled relay');
@@ -266,15 +264,15 @@ export class OidcProviderService {
     return new Set();
   }
 
-  private async setRelayEnabledForSlug(slug: string, enabled: boolean): Promise<void> {
+  private async setRelayEnabledForProviderId(providerId: number, enabled: boolean): Promise<void> {
     if (!this.appSettingsRepo) return;
-    const slugs = await this.readRelayEnabledSlugs();
+    const providerIds = await this.readRelayEnabledProviderIds();
     if (enabled) {
-      slugs.add(slug);
+      providerIds.add(providerId);
     } else {
-      slugs.delete(slug);
+      providerIds.delete(providerId);
     }
-    await this.appSettingsRepo.upsert(APP_SETTING_KEYS.OIDC_MOBILE_CALLBACK_RELAY_PROVIDERS, JSON.stringify([...slugs].sort()));
+    await this.appSettingsRepo.upsert(APP_SETTING_KEYS.OIDC_MOBILE_CALLBACK_RELAY_PROVIDERS, JSON.stringify([...providerIds].sort((a, b) => a - b)));
   }
 }
 

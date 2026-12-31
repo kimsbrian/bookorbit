@@ -146,39 +146,6 @@ export function registerEmptyBodyContentTypeParser(fastify: FastifyInstance): vo
   });
 }
 
-const MAX_FORM_URLENCODED_BYTES = 16 * 1024;
-
-/**
- * Parses `application/x-www-form-urlencoded` bodies using built-in `URLSearchParams` without adding
- * an external plugin. Duplicate keys are preserved as string arrays so security-sensitive endpoints
- * can detect and reject duplicate-parameter ambiguity.
- */
-export function parseFormUrlEncodedBody(body: string): Record<string, string | string[]> {
-  const parsed: Record<string, string | string[]> = Object.create(null) as Record<string, string | string[]>;
-  const params = new URLSearchParams(body);
-  for (const [key, value] of params.entries()) {
-    const existing = parsed[key];
-    if (existing === undefined) {
-      parsed[key] = value;
-    } else if (Array.isArray(existing)) {
-      existing.push(value);
-    } else {
-      parsed[key] = [existing, value];
-    }
-  }
-  return parsed;
-}
-
-export function registerFormUrlEncodedContentTypeParser(fastify: FastifyInstance): void {
-  fastify.addContentTypeParser<string>(
-    'application/x-www-form-urlencoded',
-    { parseAs: 'string', bodyLimit: MAX_FORM_URLENCODED_BYTES },
-    (_request, body, done) => {
-      done(null, parseFormUrlEncodedBody(body));
-    },
-  );
-}
-
 function getHeaderValue(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? value[0] : value;
 }

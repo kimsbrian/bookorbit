@@ -9,6 +9,7 @@ type Db = NodePgDatabase<typeof schema>;
 
 export const OIDC_RELAY_KEY_PREFIX = 'oidc_relay:v1:';
 export const MAX_OUTSTANDING_RELAY_TRANSACTIONS = 500;
+const RELAY_CREATE_ADVISORY_LOCK_KEY = 748291043;
 
 export interface RelayTransactionRow {
   state: string;
@@ -22,8 +23,8 @@ export class OidcRelayRepository {
   constructor(@Inject(DB) private readonly db: Db) {}
 
   /**
-   * Purges expired relay entries, enforces an upper bound on active relay transactions,
-   * and inserts a new purpose-prefixed relay record into PostgreSQL.
+   * Purges expired relay entries, atomically enforces an upper bound on active relay transactions
+   * via a transaction-scoped PostgreSQL advisory lock, and inserts a new purpose-prefixed relay record.
    */
   async createRecord(params: { key: string; providerId: number; expiresAt: Date; encryptedPayload: string }): Promise<void> {
     if (!params.key.startsWith(OIDC_RELAY_KEY_PREFIX)) {
@@ -31,24 +32,26 @@ export class OidcRelayRepository {
     }
 
     const now = new Date();
-    await this.db
-      .delete(schema.oidcStates)
-      .where(and(like(schema.oidcStates.state, `${OIDC_RELAY_KEY_PREFIX}%`), lt(schema.oidcStates.expiresAt, now)));
+    await this.db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(${RELAY_CREATE_ADVISORY_LOCK_KEY})`);
 
-    const [activeCountRow] = await this.db
-      .select({ count: sql<number>`count(*)::int` })
-      .from(schema.oidcStates)
-      .where(and(like(schema.oidcStates.state, `${OIDC_RELAY_KEY_PREFIX}%`), gt(schema.oidcStates.expiresAt, now)));
+      await tx.delete(schema.oidcStates).where(and(like(schema.oidcStates.state, `${OIDC_RELAY_KEY_PREFIX}%`), lt(schema.oidcStates.expiresAt, now)));
 
-    if ((activeCountRow?.count ?? 0) >= MAX_OUTSTANDING_RELAY_TRANSACTIONS) {
-      throw new ServiceUnavailableException('Too many authentication requests in progress. Please try again shortly.');
-    }
+      const [activeCountRow] = await tx
+        .select({ count: sql<number>`count(*)::int` })
+        .from(schema.oidcStates)
+        .where(and(like(schema.oidcStates.state, `${OIDC_RELAY_KEY_PREFIX}%`), gt(schema.oidcStates.expiresAt, now)));
 
-    await this.db.insert(schema.oidcStates).values({
-      state: params.key,
-      providerId: params.providerId,
-      expiresAt: params.expiresAt,
-      meta: params.encryptedPayload,
+      if ((activeCountRow?.count ?? 0) >= MAX_OUTSTANDING_RELAY_TRANSACTIONS) {
+        throw new ServiceUnavailableException('Too many authentication requests in progress. Please try again shortly.');
+      }
+
+      await tx.insert(schema.oidcStates).values({
+        state: params.key,
+        providerId: params.providerId,
+        expiresAt: params.expiresAt,
+        meta: params.encryptedPayload,
+      });
     });
   }
 

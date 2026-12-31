@@ -32,6 +32,8 @@ const PURPOSE_CONFIRM_TOKEN = 'oidc_relay:v1:confirm_token';
 const PURPOSE_RELAY_CODE = 'oidc_relay:v1:relay_code';
 
 const SAFE_OAUTH_ERROR_PATTERN = /^[a-z0-9_]{1,64}$/;
+// Exact base64url encoding of 32 CSPRNG bytes (256 bits of entropy).
+const BROWSER_BINDING_SECRET_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 const ALLOWED_UPSTREAM_ERROR_CODES = new Set([
   'access_denied',
   'interaction_required',
@@ -296,7 +298,9 @@ export class OidcRelayService {
     }
 
     const upstreamState = generateOpaqueSecret(32);
-    const browserBindingSecret = generateOpaqueSecret(32);
+    const existingBrowserCookie = this.readBrowserBindingCookie(req);
+    const browserBindingSecret =
+      existingBrowserCookie && BROWSER_BINDING_SECRET_PATTERN.test(existingBrowserCookie) ? existingBrowserCookie : generateOpaqueSecret(32);
     const now = Date.now();
     const stateExpiryMs = bound.expiresAt ? bound.expiresAt.getTime() : now + AUTH_TX_TTL_MS;
     const flowExpiresAt = Math.min(now + AUTH_TX_TTL_MS, stateExpiryMs);
@@ -359,7 +363,6 @@ export class OidcRelayService {
     try {
       params = this.extractQueryParams(req);
     } catch {
-      this.clearBrowserBindingCookie(reply);
       this.renderErrorPage(reply, 400, 'Invalid sign-in response. Please return to the app and try again.');
       return;
     }
@@ -369,27 +372,23 @@ export class OidcRelayService {
     const upstreamError = params.get('error') ?? '';
 
     if (!upstreamState || upstreamState.length > MAX_SHORT_PARAM_LENGTH) {
-      this.clearBrowserBindingCookie(reply);
       this.renderErrorPage(reply, 400, 'Missing or invalid sign-in state. Please return to the app and try again.');
       return;
     }
 
     const row = await this.relayRepo.consumeRecord(this.buildAuthStorageKey(upstreamState));
     if (!row?.meta) {
-      this.clearBrowserBindingCookie(reply);
       this.renderErrorPage(reply, 400, 'Your sign-in session expired or was already used. Please return to the app and try again.');
       return;
     }
 
     const envelope = this.openEnvelope<RelayAuthEnvelope>(row.meta, 'oidc_relay_auth');
     if (!envelope || envelope.providerId !== row.providerId) {
-      this.clearBrowserBindingCookie(reply);
       this.renderErrorPage(reply, 400, 'Invalid sign-in session. Please return to the app and try again.');
       return;
     }
 
     if (!this.verifyBrowserBindingCookie(req, envelope.browserBindingHash)) {
-      this.clearBrowserBindingCookie(reply);
       this.logger.warn(
         `[auth.oidc_relay] [fail] providerId=${envelope.providerId} stage=callback errorClass=ForbiddenException error="missing or invalid browser binding" - relay callback rejected`,
       );
@@ -399,13 +398,11 @@ export class OidcRelayService {
 
     const provider = await this.findActiveRelayProvider(envelope.providerId);
     if (!provider || provider.clientId !== envelope.clientId) {
-      this.clearBrowserBindingCookie(reply);
       this.renderErrorPage(reply, 403, 'This sign-in provider is no longer available for mobile relay.');
       return;
     }
 
     if (upstreamError) {
-      this.clearBrowserBindingCookie(reply);
       const safeError =
         SAFE_OAUTH_ERROR_PATTERN.test(upstreamError) && ALLOWED_UPSTREAM_ERROR_CODES.has(upstreamError) ? upstreamError : 'access_denied';
       this.logger.log(
@@ -416,7 +413,6 @@ export class OidcRelayService {
     }
 
     if (!upstreamCode) {
-      this.clearBrowserBindingCookie(reply);
       this.renderErrorPage(reply, 400, 'Sign-in provider did not return an authorization code. Please try again.');
       return;
     }
@@ -424,7 +420,6 @@ export class OidcRelayService {
     const now = Date.now();
     const confirmExpiresAt = Math.min(now + CONFIRM_TX_TTL_MS, envelope.flowExpiresAt);
     if (confirmExpiresAt <= now) {
-      this.clearBrowserBindingCookie(reply);
       this.renderErrorPage(reply, 400, 'Your sign-in session expired. Please return to the app and try again.');
       return;
     }
@@ -468,7 +463,6 @@ export class OidcRelayService {
     try {
       params = readSingleRecordParams(req.body as Record<string, unknown> | undefined);
     } catch {
-      this.clearBrowserBindingCookie(reply);
       this.renderErrorPage(reply, 400, 'Invalid confirmation request. Please return to the app and try again.');
       return;
     }
@@ -477,27 +471,23 @@ export class OidcRelayService {
     const decision = params.get('decision') ?? '';
 
     if (!confirmToken || confirmToken.length > MAX_SHORT_PARAM_LENGTH || (decision !== 'approve' && decision !== 'deny')) {
-      this.clearBrowserBindingCookie(reply);
       this.renderErrorPage(reply, 400, 'Invalid confirmation request. Please return to the app and try again.');
       return;
     }
 
     const row = await this.relayRepo.consumeRecord(this.buildConfirmStorageKey(confirmToken));
     if (!row?.meta) {
-      this.clearBrowserBindingCookie(reply);
       this.renderErrorPage(reply, 400, 'Your authorization confirmation expired or was already used. Please try signing in again.');
       return;
     }
 
     const envelope = this.openEnvelope<RelayConfirmEnvelope>(row.meta, 'oidc_relay_confirm');
     if (!envelope || envelope.providerId !== row.providerId) {
-      this.clearBrowserBindingCookie(reply);
       this.renderErrorPage(reply, 400, 'Invalid authorization confirmation. Please try signing in again.');
       return;
     }
 
     const browserMatches = this.verifyBrowserBindingCookie(req, envelope.browserBindingHash);
-    this.clearBrowserBindingCookie(reply);
     if (!browserMatches) {
       this.logger.warn(
         `[auth.oidc_relay] [fail] providerId=${envelope.providerId} stage=confirm errorClass=ForbiddenException error="missing or invalid browser binding" - relay confirmation rejected`,
@@ -647,24 +637,22 @@ export class OidcRelayService {
     }
   }
 
-  private verifyBrowserBindingCookie(req: FastifyRequest, expectedHash: string): boolean {
+  private readBrowserBindingCookie(req: FastifyRequest): string | null {
     const cookies = (req as FastifyRequest & { cookies?: Record<string, string | undefined> }).cookies;
     const rawCookie = cookies?.[this.getCookieName()];
     if (typeof rawCookie !== 'string' || rawCookie.length === 0 || rawCookie.length > MAX_SHORT_PARAM_LENGTH) {
+      return null;
+    }
+    return rawCookie;
+  }
+
+  private verifyBrowserBindingCookie(req: FastifyRequest, expectedHash: string): boolean {
+    const rawCookie = this.readBrowserBindingCookie(req);
+    if (!rawCookie) {
       return false;
     }
     const presentedHash = hashPurposeBoundSecret(PURPOSE_BROWSER_BINDING, rawCookie);
     return constantTimeEqual(presentedHash, expectedHash);
-  }
-
-  private clearBrowserBindingCookie(reply: FastifyReply): void {
-    reply.setCookie(this.getCookieName(), '', {
-      httpOnly: true,
-      secure: this.isHttpsAppUrl,
-      sameSite: 'lax',
-      path: '/',
-      maxAge: 0,
-    });
   }
 
   private buildUpstreamAuthorizeUrl(params: {
