@@ -1,5 +1,5 @@
 import { OidcCallbackDto } from '../dto/oidc-callback.dto';
-import { BadRequestException, Inject, Injectable, Logger, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Logger, NotFoundException, Optional, UnauthorizedException } from '@nestjs/common';
 import type { ConfigType } from '@nestjs/config';
 import { compare } from 'bcryptjs';
 import type { FastifyReply } from 'fastify';
@@ -16,6 +16,7 @@ import { OidcClaimExtractorService } from './oidc-claim-extractor.service';
 import { isAllowedRedirectUri } from './redirect-uri';
 import { OidcDiscoveryService } from './oidc-discovery.service';
 import { OidcGroupMappingService } from './oidc-group-mapping.service';
+import { OidcRelayService } from './oidc-relay.service';
 import { OidcStateService } from './oidc-state.service';
 import { OidcTokenClientService } from './oidc-token-client.service';
 import { OidcTokenValidatorService } from './oidc-token-validator.service';
@@ -73,6 +74,7 @@ export class OidcService {
     private readonly auditEvents: AuditEventsService,
     @Inject(appConfig.KEY) appConfiguration: ConfigType<typeof appConfig>,
     private readonly authenticationPolicy: AuthenticationPolicyService,
+    @Optional() private readonly relayService?: OidcRelayService,
   ) {
     this.appUrl = appConfiguration.appUrl.replace(/\/$/, '');
     this.nativeRedirectUri = appConfiguration.nativeRedirectUri;
@@ -82,7 +84,9 @@ export class OidcService {
     const provider = await this.providerService.findBySlugOrFail(providerSlug);
     if (!provider.enabled) throw new UnauthorizedException('OIDC provider is not enabled');
     const [state, disc] = await Promise.all([this.stateService.generate(provider.id), this.discovery.getDiscoveryDoc(provider.issuerUri)]);
-    return { state, authorizationEndpoint: disc.authorizationEndpoint };
+    const authorizationEndpoint =
+      provider.mobileCallbackRelay && this.relayService ? this.relayService.getAuthorizeUrl() : disc.authorizationEndpoint;
+    return { state, authorizationEndpoint };
   }
 
   async generateLinkState(
@@ -179,12 +183,49 @@ export class OidcService {
 
     const disc = await this.discovery.getDiscoveryDoc(provider.issuerUri);
 
+    let exchangeCode = params.code;
+    let exchangeRedirectUri = params.redirectUri;
+    const isRelayBound = stateResult.meta?.relayBound === true;
+
+    if (isRelayBound) {
+      if (!provider.mobileCallbackRelay || !this.relayService || params.redirectUri !== this.nativeRedirectUri) {
+        throw new UnauthorizedException({
+          message: 'Could not complete sign-in with your provider. Please try again or contact your administrator.',
+          errorCode: OidcErrorCode.TOKEN_EXCHANGE_FAILED,
+        });
+      }
+      try {
+        const redeemed = await this.relayService.redeemRelayCode({
+          relayCode: params.code,
+          state: params.state,
+          codeVerifier: params.codeVerifier,
+          nonce: params.nonce,
+          redirectUri: params.redirectUri,
+          providerId: provider.id,
+          issuer: disc.issuer,
+          clientId: provider.clientId,
+        });
+        exchangeCode = redeemed.upstreamCode;
+        exchangeRedirectUri = redeemed.upstreamRedirectUri;
+      } catch {
+        throw new UnauthorizedException({
+          message: 'Could not complete sign-in with your provider. Please try again or contact your administrator.',
+          errorCode: OidcErrorCode.TOKEN_EXCHANGE_FAILED,
+        });
+      }
+    } else if (provider.mobileCallbackRelay && params.redirectUri === this.nativeRedirectUri) {
+      throw new UnauthorizedException({
+        message: 'Could not complete sign-in with your provider. Please try again or contact your administrator.',
+        errorCode: OidcErrorCode.TOKEN_EXCHANGE_FAILED,
+      });
+    }
+
     let tokens: Awaited<ReturnType<typeof this.tokenClient.exchangeCode>>;
     try {
       tokens = await this.tokenClient.exchangeCode({
-        code: params.code,
+        code: exchangeCode,
         codeVerifier: params.codeVerifier,
-        redirectUri: params.redirectUri,
+        redirectUri: exchangeRedirectUri,
         tokenEndpoint: disc.tokenEndpoint,
         clientId: provider.clientId,
         clientSecret: provider.clientSecret ?? '',

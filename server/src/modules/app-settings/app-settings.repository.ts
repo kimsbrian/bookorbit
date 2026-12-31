@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { eq, inArray, ne, sql } from 'drizzle-orm';
+import { eq, inArray, notInArray, sql } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 
 import { DB } from '../../db';
@@ -8,12 +8,18 @@ import { APP_SETTING_KEYS } from '../../common/constants/app-settings.constants'
 
 type Db = NodePgDatabase<typeof schema>;
 
+const PRIVATE_APP_SETTING_KEYS = [APP_SETTING_KEYS.OIDC_CONFIG, APP_SETTING_KEYS.OIDC_MOBILE_CALLBACK_RELAY_PROVIDERS];
+
 @Injectable()
 export class AppSettingsRepository {
   constructor(@Inject(DB) private readonly db: Db) {}
 
   listPublic() {
-    return this.db.select().from(schema.appSettings).where(ne(schema.appSettings.key, APP_SETTING_KEYS.OIDC_CONFIG)).orderBy(schema.appSettings.key);
+    return this.db
+      .select()
+      .from(schema.appSettings)
+      .where(notInArray(schema.appSettings.key, PRIVATE_APP_SETTING_KEYS))
+      .orderBy(schema.appSettings.key);
   }
 
   findByKey(key: string) {

@@ -60,10 +60,10 @@ describe('OidcProviderService', () => {
   });
 
   describe('findBySlugOrFail', () => {
-    it('returns provider when found', async () => {
+    it('returns provider with default mobileCallbackRelay=false when found', async () => {
       const provider = { id: 1, slug: 'keycloak' };
       repo.findBySlug.mockResolvedValue(provider as never);
-      await expect(service.findBySlugOrFail('keycloak')).resolves.toEqual(provider);
+      await expect(service.findBySlugOrFail('keycloak')).resolves.toEqual({ ...provider, mobileCallbackRelay: false });
     });
 
     it('throws NotFoundException when not found', async () => {
@@ -73,15 +73,54 @@ describe('OidcProviderService', () => {
   });
 
   describe('findByIdOrFail', () => {
-    it('returns provider when found', async () => {
+    it('returns provider with default mobileCallbackRelay=false when found', async () => {
       const provider = { id: 1, slug: 'keycloak' };
       repo.findById.mockResolvedValue(provider as never);
-      await expect(service.findByIdOrFail(1)).resolves.toEqual(provider);
+      await expect(service.findByIdOrFail(1)).resolves.toEqual({ ...provider, mobileCallbackRelay: false });
     });
 
     it('throws NotFoundException when not found', async () => {
       repo.findById.mockResolvedValue(null as never);
       await expect(service.findByIdOrFail(999)).rejects.toThrow(NotFoundException);
+    });
+  });
+
+  describe('mobileCallbackRelay setting', () => {
+    it('persists, hydrates, updates, and cleans up mobileCallbackRelay without schema changes', async () => {
+      const store = new Map<string, string>();
+      const appSettingsRepo = {
+        findByKey: vi.fn((key: string) => Promise.resolve(store.has(key) ? { key, value: store.get(key)! } : undefined)),
+        upsert: vi.fn((key: string, value: string) => {
+          store.set(key, value);
+          return Promise.resolve();
+        }),
+      };
+      const svcWithSettings = new OidcProviderService(repo, makeConfig(), appSettingsRepo as never);
+      const googleRow = { id: 2, slug: 'google', displayName: 'Google', issuerUri: 'https://accounts.google.com', clientId: 'cid' };
+      repo.findBySlug.mockResolvedValueOnce(null as never).mockResolvedValue(googleRow as never);
+      repo.create.mockResolvedValue(googleRow as never);
+      repo.update.mockResolvedValue(googleRow as never);
+      repo.countLinkedIdentities.mockResolvedValue(0);
+      repo.remove.mockResolvedValue(googleRow as never);
+
+      const created = await svcWithSettings.create({
+        slug: 'google',
+        displayName: 'Google',
+        issuerUri: 'https://accounts.google.com',
+        clientId: 'cid',
+        mobileCallbackRelay: true,
+      });
+      expect(created.mobileCallbackRelay).toBe(true);
+
+      const loaded = await svcWithSettings.findBySlugOrFail('google');
+      expect(loaded.mobileCallbackRelay).toBe(true);
+
+      const disabled = await svcWithSettings.update('google', { mobileCallbackRelay: false });
+      expect(disabled.mobileCallbackRelay).toBe(false);
+
+      await svcWithSettings.update('google', { mobileCallbackRelay: true });
+      await svcWithSettings.remove('google');
+      expect(JSON.parse(store.get('oidc_mobile_callback_relay_providers') ?? '[]')).toEqual([]);
     });
   });
 

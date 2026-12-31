@@ -97,4 +97,40 @@ describe('OidcSettings', () => {
     expect(wrapper.text()).toContain('Connection failed')
     expect(wrapper.text()).not.toContain('Untranslated server copy')
   })
+
+  it('defaults mobile OAuth callback relay to off, displays the HTTPS callback URI when enabled, and saves the setting', async () => {
+    const wrapper = await mountCreateForm()
+
+    expect(wrapper.text()).toContain('Enable mobile OAuth callback relay')
+    expect(wrapper.text()).not.toContain('/api/v1/auth/oidc/relay/callback')
+
+    const relaySwitch = wrapper
+      .findAll('[role="switch"]')
+      .find((el) => el.element.parentElement?.textContent?.includes('Enable mobile OAuth callback relay'))
+    expect(relaySwitch).toBeDefined()
+    await relaySwitch!.trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain(`${window.location.origin}/api/v1/auth/oidc/relay/callback`)
+    expect(wrapper.text()).toContain(`${window.location.origin}/oauth2-callback`)
+
+    apiMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === '/api/v1/app-settings/oidc/providers' && init?.method === 'POST') {
+        return response(true, { id: 1, slug: 'google', mobileCallbackRelay: true })
+      }
+      return response(true, [])
+    })
+
+    await wrapper.get('input[placeholder="keycloak"]').setValue('google')
+    await wrapper.get('input[placeholder="Keycloak"]').setValue('Google')
+    await wrapper.get('form').trigger('submit.prevent')
+    await flushPromises()
+
+    const postCall = apiMock.mock.calls.find(([input, init]) => String(input) === '/api/v1/app-settings/oidc/providers' && init?.method === 'POST')
+    expect(postCall).toBeDefined()
+    expect(JSON.parse(String(postCall![1]?.body))).toMatchObject({
+      slug: 'google',
+      mobileCallbackRelay: true,
+    })
+  })
 })

@@ -22,4 +22,11 @@ describe('redactUrlCredentials', () => {
   it('leaves valueless and unrelated parameters alone', () => {
     expect(redactUrlCredentials('/api/v1/books?flag&page=2')).toBe('/api/v1/books?flag&page=2');
   });
+  it('redacts OAuth relay codes, states, nonces, and PKCE verifiers from query strings', () => {
+    expect(
+      redactUrlCredentials(
+        '/api/v1/auth/oidc/relay/callback?code=google-auth-code&state=upstream-state&nonce=n1&code_verifier=secret-verifier&scope=openid',
+      ),
+    ).toBe('/api/v1/auth/oidc/relay/callback?code=[REDACTED]&state=[REDACTED]&nonce=[REDACTED]&code_verifier=[REDACTED]&scope=openid');
+  });
 });

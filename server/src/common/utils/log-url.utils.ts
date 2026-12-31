@@ -1,9 +1,9 @@
-const SENSITIVE_QUERY_KEYS = new Set(['ticket', 'token', 't']);
+const SENSITIVE_QUERY_KEYS = new Set(['ticket', 'token', 't', 'code', 'state', 'nonce', 'code_verifier']);
 
 /**
  * Replaces credential-bearing query values before a URL reaches a log line or an error body.
- * `ticket` grants stream access and `t`/`token` grant OPDS image access, so none of them may be
- * written to disk where the rest of the request line is already recorded.
+ * `ticket` grants stream access, `t`/`token` grant OPDS image access, and OAuth `code`/`state`/
+ * `nonce`/`code_verifier` parameters are sensitive authentication values that must not be logged.
  */
 export function redactUrlCredentials(url: string): string {
   const queryIndex = url.indexOf('?');

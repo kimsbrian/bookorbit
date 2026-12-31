@@ -77,4 +77,8 @@ export class UpdateOidcProviderDto {
   @ValidateNested()
   @Type(() => AutoProvisionDto)
   autoProvision?: AutoProvisionDto;
+
+  @IsOptional()
+  @IsBoolean()
+  mobileCallbackRelay?: boolean;
 }
