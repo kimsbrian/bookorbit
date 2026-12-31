@@ -98,25 +98,33 @@ export function resolveDefaultDeviceName(userAgentHint: string | null | undefine
   return hint && hint.length > 0 ? hint.slice(0, 100) : 'My E-Reader';
 }
 
+export type EreaderPortalMode = 'kindle' | 'kobo';
+
 export const EREADER_FULL_SITE_COOKIE_NAME = 'bookorbit_ereader_full';
 
-const EREADER_UA_PATTERNS: readonly RegExp[] = [
-  /\bkobo\b/i,
-  /\bkindle\b/i,
-  /\blinux\s+armv7l\s+like\s+android\b/i,
-  /\bpocketbook\b/i,
-  /\btolino\b/i,
-  /\be-?ink\b/i,
-];
+const KINDLE_EINK_UA_PATTERNS: readonly RegExp[] = [/\bkindle\b/i, /\blinux\s+armv7l\s+like\s+android\b/i];
+
+const OTHER_EREADER_UA_PATTERNS: readonly RegExp[] = [/\bkobo\b/i, /\bpocketbook\b/i, /\btolino\b/i, /\be-?ink\b/i];
 
 /**
  * Convenience-only matcher for dedicated e-ink browsers (never used for security decisions).
+ * Routes Kindle e-ink browsers to `/kindle` (Send to Kindle) and Kobo/other e-ink browsers to `/kobo` (direct EPUB download).
  * Excludes Amazon Fire tablets (Silk/) unless an explicit Kindle e-ink token is also present.
  */
-export function isEreaderBrowserUserAgent(userAgent: string | undefined): boolean {
-  if (!userAgent) return false;
+export function detectEreaderRedirectTarget(userAgent: string | undefined): '/kindle' | '/kobo' | null {
+  if (!userAgent) return null;
   if (/\bsilk\//i.test(userAgent) && !/\bkindle\/\d/i.test(userAgent)) {
-    return false;
+    return null;
   }
-  return EREADER_UA_PATTERNS.some((pattern) => pattern.test(userAgent));
+  if (OTHER_EREADER_UA_PATTERNS.some((pattern) => pattern.test(userAgent))) {
+    return '/kobo';
+  }
+  if (KINDLE_EINK_UA_PATTERNS.some((pattern) => pattern.test(userAgent))) {
+    return '/kindle';
+  }
+  return null;
+}
+
+export function isEreaderBrowserUserAgent(userAgent: string | undefined): boolean {
+  return detectEreaderRedirectTarget(userAgent) !== null;
 }

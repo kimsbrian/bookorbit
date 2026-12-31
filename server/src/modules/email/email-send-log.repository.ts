@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, count, desc, eq, getTableColumns, gt, gte, sql } from 'drizzle-orm';
+import { and, count, desc, eq, getTableColumns, gt, gte, inArray, sql } from 'drizzle-orm';
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
 
 import { DB } from '../../db';
@@ -15,6 +15,13 @@ export interface EmailLogFilter {
   recipientId?: number;
 }
 
+export interface LatestBookEmailSend {
+  bookId: number;
+  status: string;
+  createdAt: Date;
+  sentAt: Date | null;
+}
+
 @Injectable()
 export class EmailSendLogRepository {
   constructor(@Inject(DB) private readonly db: Db) {}
@@ -25,6 +32,38 @@ export class EmailSendLogRepository {
 
   findById(id: number) {
     return this.db.select().from(emailSendLog).where(eq(emailSendLog.id, id)).limit(1);
+  }
+
+  /** Latest send log per book for a user's recipient, batched to avoid N+1 queries on catalog pages. */
+  async findLatestByBookIds(userId: number, recipientId: number, recipientEmail: string, bookIds: readonly number[]): Promise<LatestBookEmailSend[]> {
+    const uniqueBookIds = [...new Set(bookIds)].filter((id) => Number.isSafeInteger(id) && id > 0);
+    if (uniqueBookIds.length === 0) return [];
+
+    const rows = await this.db
+      .selectDistinctOn([emailSendLog.bookId], {
+        bookId: emailSendLog.bookId,
+        status: emailSendLog.status,
+        createdAt: emailSendLog.createdAt,
+        sentAt: emailSendLog.sentAt,
+      })
+      .from(emailSendLog)
+      .where(
+        and(
+          eq(emailSendLog.userId, userId),
+          inArray(emailSendLog.bookId, uniqueBookIds),
+          sql`(${emailSendLog.recipientId} = ${recipientId} or (${emailSendLog.recipientId} is null and lower(${emailSendLog.toEmail}) = lower(${recipientEmail})))`,
+        ),
+      )
+      .orderBy(emailSendLog.bookId, desc(emailSendLog.createdAt), desc(emailSendLog.id));
+
+    return rows
+      .filter((row): row is typeof row & { bookId: number } => row.bookId !== null)
+      .map((row) => ({
+        bookId: row.bookId,
+        status: row.status,
+        createdAt: row.createdAt,
+        sentAt: row.sentAt,
+      }));
   }
 
   /** Each row plus the book title and the file that went out, so a history can name what was sent. */

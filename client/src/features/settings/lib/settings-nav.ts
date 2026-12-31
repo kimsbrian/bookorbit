@@ -450,6 +450,7 @@ export const SETTINGS_NAV: readonly SettingsNavGroup[] = [
           !context.isDemoRestricted &&
           (context.isSuperuser ||
             context.permissions.includes(Permission.LibraryDownload) ||
+            context.permissions.includes(Permission.EmailSend) ||
             context.permissions.includes(Permission.ManageAppSettings)),
       },
       {

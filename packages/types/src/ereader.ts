@@ -6,7 +6,8 @@ export interface EreaderSettings {
   enabled: boolean;
   autoRedirect: boolean;
   sessionDays: EreaderSessionDays;
-  portalUrl: string;
+  kindleUrl: string;
+  koboUrl: string;
   pairUrl: string;
 }
 

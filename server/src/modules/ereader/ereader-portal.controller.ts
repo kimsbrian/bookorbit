@@ -26,12 +26,18 @@ import { MAX_OFFSET_ROWS, isOffsetWithinLimit } from '../../common/constants/pag
 import { InteractiveOnly } from '../../common/decorators/api-key-policy.decorator';
 import { Public } from '../../common/decorators/public.decorator';
 import { ResolvesMergedBook } from '../../common/decorators/resolves-merged-book.decorator';
+import type { RequestUser } from '../../common/types/request-user';
 import { contentDispositionHeader } from '../../common/utils/content-disposition.utils';
 import { sanitizeLogValue } from '../../common/utils/log-sanitize.utils';
+import { constantTimeEqual } from '../auth/ephemeral-credential.utils';
 import { AudiolessEpubService } from '../book/audioless-epub.service';
 import { BookService } from '../book/book.service';
 import { StaleDeliverySourceException } from '../book/delivery-artifact.service';
 import { DeliverySelectionService } from '../book/delivery-selection.service';
+import { EmailPreferencesService } from '../email/email-preferences.service';
+import { EmailRecipientService } from '../email/email-recipient.service';
+import { EmailSendLogService } from '../email/email-send-log.service';
+import { EmailSendOrchestrator } from '../email/email-send-orchestrator.service';
 import { OpdsBookService } from '../opds/opds-book.service';
 import { fileMimeType } from '../opds/opds-xml.helpers';
 import { ScannerService } from '../scanner/scanner.service';
@@ -41,6 +47,7 @@ import {
   EREADER_PAGE_SIZE,
   EREADER_PAIR_TTL_MS,
   EREADER_POST_BODY_LIMIT_BYTES,
+  type EreaderPortalMode,
 } from './ereader.constants';
 import { EreaderAuthService, type AuthenticatedEreaderSession } from './ereader-auth.service';
 import {
@@ -49,12 +56,19 @@ import {
   renderDisabledPage,
   renderErrorPage,
   renderPairingPage,
+  type EreaderBookSendStatus,
   type EreaderBrowseSort,
 } from './ereader-html.renderer';
 import { EreaderSettingsService } from './ereader-settings.service';
 
 const ONE_MINUTE_MS = 60_000;
 const ALLOWED_SORTS: ReadonlySet<string> = new Set(['recent', 'title_asc', 'author_asc']);
+const KINDLE_EMAIL_PATTERN = /@(?:free\.)?kindle\.com$/i;
+
+interface ResolvedKindleTarget {
+  recipient?: { id: number; name: string; email: string };
+  unavailableReason?: string;
+}
 
 function readBodyField(req: FastifyRequest, key: string): string | undefined {
   const body = req.body;
@@ -70,7 +84,44 @@ function readCookie(req: FastifyRequest, name: string): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
-@Controller('ereader')
+function resolveMode(req: FastifyRequest): EreaderPortalMode {
+  const rawUrl = req.url ?? '';
+  const queryIndex = rawUrl.indexOf('?');
+  const pathname = queryIndex === -1 ? rawUrl : rawUrl.slice(0, queryIndex);
+  return pathname === '/kindle' || pathname.startsWith('/kindle/') ? 'kindle' : 'kobo';
+}
+
+function basePathFor(mode: EreaderPortalMode): '/kindle' | '/kobo' {
+  return mode === 'kindle' ? '/kindle' : '/kobo';
+}
+
+function sanitizeKindleReturnTo(raw: string | undefined): string {
+  if (!raw || !raw.startsWith('/kindle') || raw.startsWith('//') || /[\r\n]/.test(raw)) {
+    return '/kindle';
+  }
+  try {
+    const parsed = new URL(raw, 'http://localhost');
+    if (parsed.origin !== 'http://localhost' || (parsed.pathname !== '/kindle' && !parsed.pathname.startsWith('/kindle/'))) {
+      return '/kindle';
+    }
+    parsed.searchParams.delete('sendStatus');
+    const qs = parsed.searchParams.toString();
+    return qs ? `${parsed.pathname}?${qs}` : parsed.pathname;
+  } catch {
+    return '/kindle';
+  }
+}
+
+function appendQueryParam(pathWithQuery: string, key: string, value: string): string {
+  const separator = pathWithQuery.includes('?') ? '&' : '?';
+  return `${pathWithQuery}${separator}${encodeURIComponent(key)}=${encodeURIComponent(value)}`;
+}
+
+function isKindleRecipient(recipient: { deviceType: string | null; email: string }): boolean {
+  return recipient.deviceType === 'kindle' || KINDLE_EMAIL_PATTERN.test(recipient.email);
+}
+
+@Controller(['kindle', 'kobo'])
 @InteractiveOnly()
 @Public()
 export class EreaderPortalController {
@@ -84,6 +135,10 @@ export class EreaderPortalController {
     private readonly scanner: ScannerService,
     @Optional() private readonly audiolessEpubService?: AudiolessEpubService,
     @Optional() private readonly selections?: DeliverySelectionService,
+    @Optional() private readonly emailSendOrchestrator?: EmailSendOrchestrator,
+    @Optional() private readonly emailPreferencesService?: EmailPreferencesService,
+    @Optional() private readonly emailRecipientService?: EmailRecipientService,
+    @Optional() private readonly emailSendLogService?: EmailSendLogService,
   ) {}
 
   @Get()
@@ -95,15 +150,17 @@ export class EreaderPortalController {
     @Query('sort') rawSort?: string,
     @Query('page') pageStr?: string,
     @Query('pairStatus') pairStatus?: string,
+    @Query('sendStatus') sendStatus?: string,
   ) {
+    const mode = resolveMode(req);
     const settings = await this.settingsService.getSettings();
     if (!settings.enabled) {
-      return this.sendHtml(reply, renderDisabledPage(), 403);
+      return this.sendHtml(reply, renderDisabledPage(mode), 403);
     }
 
     const session = await this.resolveSession(req);
     if (!session) {
-      return this.renderPairingView(req, reply, settings.pairUrl, pairStatus);
+      return this.renderPairingView(mode, req, reply, settings.pairUrl, pairStatus);
     }
 
     const selectedLibraryId = this.parseOptionalPositiveInt(libraryIdStr);
@@ -114,7 +171,7 @@ export class EreaderPortalController {
     if (!isOffsetWithinLimit((page - 1) * EREADER_PAGE_SIZE)) {
       return this.sendHtml(
         reply,
-        renderErrorPage('Page out of range', `Try searching to narrow down results (maximum browse depth is ${MAX_OFFSET_ROWS} books).`),
+        renderErrorPage(mode, 'Page out of range', `Try searching to narrow down results (maximum browse depth is ${MAX_OFFSET_ROWS} books).`),
         400,
       );
     }
@@ -137,7 +194,27 @@ export class EreaderPortalController {
       session.user.contentFilters,
     );
 
+    let kindleTarget: ResolvedKindleTarget | undefined;
+    let sendStatusByBookId: Map<number, EreaderBookSendStatus> | undefined;
+    if (mode === 'kindle') {
+      kindleTarget = await this.resolveKindleTarget(session.user);
+      if (kindleTarget.recipient && entries.length > 0 && this.emailSendLogService) {
+        const latestSends = await this.emailSendLogService.findLatestByBookIds(
+          session.user.id,
+          kindleTarget.recipient.id,
+          kindleTarget.recipient.email,
+          entries.map((entry) => entry.id),
+        );
+        sendStatusByBookId = new Map(
+          latestSends.map((item) => [item.bookId, { status: item.status, createdAt: item.createdAt, sentAt: item.sentAt }]),
+        );
+      }
+    }
+
+    const flash = mode === 'kindle' ? this.resolveSendFlash(sendStatus, kindleTarget?.recipient?.name) : {};
+
     const html = renderBrowsePage({
+      mode,
       deviceName: session.device.name,
       username: session.user.username,
       csrfToken: session.csrfToken,
@@ -149,6 +226,11 @@ export class EreaderPortalController {
       pageSize: EREADER_PAGE_SIZE,
       total,
       books: entries,
+      kindleRecipientName: kindleTarget?.recipient?.name,
+      kindleUnavailableReason: kindleTarget?.unavailableReason,
+      sendStatusByBookId,
+      notice: flash.notice,
+      error: flash.error,
     });
 
     return this.sendHtml(reply, html, 200);
@@ -158,8 +240,10 @@ export class EreaderPortalController {
   @RouteConfig({ bodyLimit: EREADER_POST_BODY_LIMIT_BYTES })
   @Post('pair/start')
   async startPair(@Req() req: FastifyRequest, @Res() reply: FastifyReply) {
+    const mode = resolveMode(req);
+    const basePath = basePathFor(mode);
     if (!(await this.settingsService.isEnabled())) {
-      return this.sendHtml(reply, renderDisabledPage(), 403);
+      return this.sendHtml(reply, renderDisabledPage(mode), 403);
     }
 
     const cookieCfg = this.authService.getCookieConfig();
@@ -173,10 +257,10 @@ export class EreaderPortalController {
         secure: cookieCfg.secure,
       });
       this.applySecurityHeaders(reply);
-      return reply.status(303).redirect('/ereader');
+      return reply.status(303).redirect(basePath);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unable to start pairing right now.';
-      return this.sendHtml(reply, renderErrorPage('Pairing Unavailable', message), 503);
+      return this.sendHtml(reply, renderErrorPage(mode, 'Pairing Unavailable', message), 503);
     }
   }
 
@@ -184,15 +268,17 @@ export class EreaderPortalController {
   @RouteConfig({ bodyLimit: EREADER_POST_BODY_LIMIT_BYTES })
   @Post('pair/complete')
   async completePair(@Req() req: FastifyRequest, @Res() reply: FastifyReply) {
+    const mode = resolveMode(req);
+    const basePath = basePathFor(mode);
     if (!(await this.settingsService.isEnabled())) {
-      return this.sendHtml(reply, renderDisabledPage(), 403);
+      return this.sendHtml(reply, renderDisabledPage(mode), 403);
     }
 
     const cookieCfg = this.authService.getCookieConfig();
     const pairSecret = readCookie(req, cookieCfg.pairCookieName);
     if (!pairSecret) {
       this.applySecurityHeaders(reply);
-      return reply.status(303).redirect('/ereader?pairStatus=expired');
+      return reply.status(303).redirect(`${basePath}?pairStatus=expired`);
     }
 
     const csrfToken = readBodyField(req, '_csrf');
@@ -205,31 +291,33 @@ export class EreaderPortalController {
         secure: cookieCfg.secure,
       });
       this.applySecurityHeaders(reply);
-      return reply.status(303).redirect('/ereader');
+      return reply.status(303).redirect(basePath);
     }
 
     if (result.outcome === 'pending') {
       this.applySecurityHeaders(reply);
-      return reply.status(303).redirect('/ereader?pairStatus=waiting');
+      return reply.status(303).redirect(`${basePath}?pairStatus=waiting`);
     }
 
     if (result.outcome === 'invalid_csrf') {
       this.applySecurityHeaders(reply);
-      return reply.status(303).redirect('/ereader?pairStatus=csrf');
+      return reply.status(303).redirect(`${basePath}?pairStatus=csrf`);
     }
 
     this.clearCookie(reply, cookieCfg.pairCookieName, cookieCfg.secure);
     this.applySecurityHeaders(reply);
     const statusParam = result.outcome === 'denied' ? 'denied' : 'expired';
-    return reply.status(303).redirect(`/ereader?pairStatus=${statusParam}`);
+    return reply.status(303).redirect(`${basePath}?pairStatus=${statusParam}`);
   }
 
   @Throttle({ default: { limit: 20, ttl: ONE_MINUTE_MS } })
   @RouteConfig({ bodyLimit: EREADER_POST_BODY_LIMIT_BYTES })
   @Post('pair/cancel')
   async cancelPair(@Req() req: FastifyRequest, @Res() reply: FastifyReply) {
+    const mode = resolveMode(req);
+    const basePath = basePathFor(mode);
     if (!(await this.settingsService.isEnabled())) {
-      return this.sendHtml(reply, renderDisabledPage(), 403);
+      return this.sendHtml(reply, renderDisabledPage(mode), 403);
     }
 
     const cookieCfg = this.authService.getCookieConfig();
@@ -243,27 +331,34 @@ export class EreaderPortalController {
     }
 
     this.applySecurityHeaders(reply);
-    return reply.status(303).redirect('/ereader');
+    return reply.status(303).redirect(basePath);
   }
 
   @ResolvesMergedBook({ params: ['bookId'] })
   @Get('books/:bookId')
-  async bookDetail(@Param('bookId', ParseIntPipe) bookId: number, @Req() req: FastifyRequest, @Res() reply: FastifyReply) {
+  async bookDetail(
+    @Param('bookId', ParseIntPipe) bookId: number,
+    @Req() req: FastifyRequest,
+    @Res() reply: FastifyReply,
+    @Query('sendStatus') sendStatus?: string,
+  ) {
+    const mode = resolveMode(req);
+    const basePath = basePathFor(mode);
     if (!(await this.settingsService.isEnabled())) {
-      return this.sendHtml(reply, renderDisabledPage(), 403);
+      return this.sendHtml(reply, renderDisabledPage(mode), 403);
     }
 
     const session = await this.resolveSession(req);
     if (!session) {
       this.applySecurityHeaders(reply);
-      return reply.status(303).redirect('/ereader');
+      return reply.status(303).redirect(basePath);
     }
 
     try {
       await this.opdsBookService.validateBookAccess(bookId, session.user.id, session.user.isSuperuser, session.user.contentFilters);
     } catch (error) {
       if (error instanceof ForbiddenException) {
-        return this.sendHtml(reply, renderErrorPage('Book Not Available', 'You do not have access to this book.'), 404);
+        return this.sendHtml(reply, renderErrorPage(mode, 'Book Not Available', 'You do not have access to this book.'), 404);
       }
       throw error;
     }
@@ -280,20 +375,116 @@ export class EreaderPortalController {
 
     const book = entries[0];
     if (!book) {
-      return this.sendHtml(reply, renderErrorPage('Book Not Available', 'This book could not be found in your e-reader catalog.'), 404);
+      return this.sendHtml(reply, renderErrorPage(mode, 'Book Not Available', 'This book could not be found in your e-reader catalog.'), 404);
     }
+
+    let kindleTarget: ResolvedKindleTarget | undefined;
+    let latestSend: EreaderBookSendStatus | undefined;
+    if (mode === 'kindle') {
+      kindleTarget = await this.resolveKindleTarget(session.user);
+      if (kindleTarget.recipient && this.emailSendLogService) {
+        const latestSends = await this.emailSendLogService.findLatestByBookIds(
+          session.user.id,
+          kindleTarget.recipient.id,
+          kindleTarget.recipient.email,
+          [book.id],
+        );
+        const match = latestSends[0];
+        if (match) {
+          latestSend = { status: match.status, createdAt: match.createdAt, sentAt: match.sentAt };
+        }
+      }
+    }
+
+    const flash = mode === 'kindle' ? this.resolveSendFlash(sendStatus, kindleTarget?.recipient?.name) : {};
 
     return this.sendHtml(
       reply,
       renderBookDetailPage({
+        mode,
         deviceName: session.device.name,
         username: session.user.username,
         csrfToken: session.csrfToken,
         book,
-        backHref: '/ereader',
+        backHref: basePath,
+        kindleRecipientName: kindleTarget?.recipient?.name,
+        kindleUnavailableReason: kindleTarget?.unavailableReason,
+        sendStatus: latestSend,
+        notice: flash.notice,
+        error: flash.error,
       }),
       200,
     );
+  }
+
+  @ResolvesMergedBook({ params: ['bookId'] })
+  @Throttle({ default: { limit: 20, ttl: ONE_MINUTE_MS } })
+  @RouteConfig({ bodyLimit: EREADER_POST_BODY_LIMIT_BYTES })
+  @Post('books/:bookId/send')
+  async sendToKindle(@Param('bookId', ParseIntPipe) bookId: number, @Req() req: FastifyRequest, @Res() reply: FastifyReply) {
+    const mode = resolveMode(req);
+    if (mode !== 'kindle') {
+      throw new NotFoundException('Send to Kindle is only available on /kindle');
+    }
+
+    if (!(await this.settingsService.isEnabled())) {
+      return this.sendHtml(reply, renderDisabledPage(mode), 403);
+    }
+
+    const session = await this.resolveSession(req);
+    if (!session) {
+      this.applySecurityHeaders(reply);
+      return reply.status(303).redirect('/kindle');
+    }
+
+    const returnTo = sanitizeKindleReturnTo(readBodyField(req, 'returnTo'));
+    const csrfToken = readBodyField(req, '_csrf');
+    if (!csrfToken || !constantTimeEqual(csrfToken, session.csrfToken)) {
+      return this.sendHtml(
+        reply,
+        renderErrorPage(mode, 'Invalid Request', 'Your page needed a refresh. Please return to the library and try sending again.', returnTo),
+        403,
+      );
+    }
+
+    if (!session.user.isSuperuser && !session.user.permissions.includes(Permission.EmailSend)) {
+      this.applySecurityHeaders(reply);
+      return reply.status(303).redirect(appendQueryParam(returnTo, 'sendStatus', 'no_permission'));
+    }
+
+    if (!this.emailSendOrchestrator) {
+      this.applySecurityHeaders(reply);
+      return reply.status(303).redirect(appendQueryParam(returnTo, 'sendStatus', 'error'));
+    }
+
+    const target = await this.resolveKindleTarget(session.user);
+    if (!target.recipient) {
+      this.applySecurityHeaders(reply);
+      return reply.status(303).redirect(appendQueryParam(returnTo, 'sendStatus', 'no_recipient'));
+    }
+
+    const startedAt = Date.now();
+    this.logger.log(
+      `[ereader.kindle_send] [start] userId=${session.user.id} deviceId=${session.device.id} bookId=${bookId} recipientId=${target.recipient.id} - kindle send started`,
+    );
+
+    try {
+      await this.emailSendOrchestrator.send({ bookIds: [bookId], recipientIds: [target.recipient.id] }, session.user);
+      this.logger.log(
+        `[ereader.kindle_send] [end] userId=${session.user.id} deviceId=${session.device.id} bookId=${bookId} recipientId=${target.recipient.id} durationMs=${Date.now() - startedAt} - kindle send queued`,
+      );
+      this.applySecurityHeaders(reply);
+      return reply.status(303).redirect(appendQueryParam(returnTo, 'sendStatus', 'queued'));
+    } catch (error) {
+      const errorClass = error instanceof Error && error.name ? error.name : 'Error';
+      const errorMessage = sanitizeLogValue(error instanceof Error ? error.message : String(error));
+      this.logger.warn(
+        `[ereader.kindle_send] [fail] userId=${session.user.id} deviceId=${session.device.id} bookId=${bookId} durationMs=${Date.now() - startedAt} errorClass=${errorClass} error="${errorMessage}" - kindle send failed`,
+      );
+      const statusCode = errorMessage.toLowerCase().includes('provider') ? 'no_provider' : 'error';
+      this.applySecurityHeaders(reply);
+      return reply.status(303).redirect(appendQueryParam(returnTo, 'sendStatus', statusCode));
+    }
   }
 
   @ResolvesMergedBook({ params: ['bookId'] })
@@ -305,14 +496,19 @@ export class EreaderPortalController {
     @Req() req: FastifyRequest,
     @Res() reply: FastifyReply,
   ) {
+    const mode = resolveMode(req);
+    if (mode !== 'kobo') {
+      throw new NotFoundException('Direct downloads are only available on /kobo');
+    }
+
     if (!(await this.settingsService.isEnabled())) {
-      return this.sendHtml(reply, renderDisabledPage(), 403);
+      return this.sendHtml(reply, renderDisabledPage(mode), 403);
     }
 
     const session = await this.resolveSession(req);
     if (!session) {
       this.applySecurityHeaders(reply);
-      return reply.status(303).redirect('/ereader');
+      return reply.status(303).redirect('/kobo');
     }
 
     if (fileId <= 0) {
@@ -322,7 +518,13 @@ export class EreaderPortalController {
     if (!session.user.isSuperuser && !session.user.permissions.includes(Permission.LibraryDownload)) {
       return this.sendHtml(
         reply,
-        renderErrorPage('Downloads Disabled', 'Your account does not have permission to download books.', `/ereader/books/${bookId}`, 'Back to Book'),
+        renderErrorPage(
+          mode,
+          'Downloads Disabled',
+          'Your account does not have permission to download books.',
+          `/kobo/books/${bookId}`,
+          'Back to Book',
+        ),
         403,
       );
     }
@@ -366,9 +568,10 @@ export class EreaderPortalController {
           return this.sendHtml(
             reply,
             renderErrorPage(
+              mode,
               'Download Unavailable',
               'This book file is being updated on the server. Please return to the book page and try again in a moment.',
-              `/ereader/books/${bookId}`,
+              `/kobo/books/${bookId}`,
               'Back to Book',
             ),
             409,
@@ -400,9 +603,10 @@ export class EreaderPortalController {
             return this.sendHtml(
               reply,
               renderErrorPage(
+                mode,
                 'Download Unavailable',
                 'This book file changed while preparing your download. Please return to the book page and try again.',
-                `/ereader/books/${bookId}`,
+                `/kobo/books/${bookId}`,
                 'Back to Book',
               ),
               409,
@@ -449,6 +653,8 @@ export class EreaderPortalController {
   @RouteConfig({ bodyLimit: EREADER_POST_BODY_LIMIT_BYTES })
   @Post('logout')
   async logout(@Req() req: FastifyRequest, @Res() reply: FastifyReply) {
+    const mode = resolveMode(req);
+    const basePath = basePathFor(mode);
     const session = await this.resolveSession(req);
     const cookieCfg = this.authService.getCookieConfig();
 
@@ -456,13 +662,73 @@ export class EreaderPortalController {
       const csrfToken = readBodyField(req, '_csrf');
       const ok = await this.authService.logoutDevice(session, csrfToken, req.ip);
       if (!ok) {
-        return this.sendHtml(reply, renderErrorPage('Invalid Request', 'Please return to the library and try signing out again.'), 403);
+        return this.sendHtml(reply, renderErrorPage(mode, 'Invalid Request', 'Please return to the library and try signing out again.'), 403);
       }
       this.clearCookie(reply, cookieCfg.sessionCookieName, cookieCfg.secure);
     }
 
     this.applySecurityHeaders(reply);
-    return reply.status(303).redirect('/ereader?pairStatus=signed_out');
+    return reply.status(303).redirect(`${basePath}?pairStatus=signed_out`);
+  }
+
+  private async resolveKindleTarget(user: RequestUser): Promise<ResolvedKindleTarget> {
+    if (!user.isSuperuser && !user.permissions.includes(Permission.EmailSend)) {
+      return { unavailableReason: 'Your account does not have permission to send books to Kindle.' };
+    }
+
+    if (!this.emailRecipientService) {
+      return { unavailableReason: 'Send to Kindle is not available right now.' };
+    }
+
+    const [recipients, preferences] = await Promise.all([
+      this.emailRecipientService.findAll(user),
+      this.emailPreferencesService?.getForUser(user.id) ?? Promise.resolve(null),
+    ]);
+
+    const defaultRecipient = preferences?.defaultRecipientId ? recipients.find((item) => item.id === preferences.defaultRecipientId) : undefined;
+
+    const chosen =
+      (defaultRecipient && isKindleRecipient(defaultRecipient) ? defaultRecipient : undefined) ??
+      recipients.find((item) => isKindleRecipient(item)) ??
+      defaultRecipient;
+
+    if (!chosen) {
+      return {
+        unavailableReason: 'Add your @kindle.com email address in BookOrbit Settings -> Email to enable Send to Kindle.',
+      };
+    }
+
+    return {
+      recipient: {
+        id: chosen.id,
+        name: chosen.name || chosen.email,
+        email: chosen.email,
+      },
+    };
+  }
+
+  private resolveSendFlash(sendStatus: string | undefined, recipientName?: string): { notice?: string; error?: string } {
+    if (!sendStatus) return {};
+    if (sendStatus === 'queued') {
+      return {
+        notice: recipientName
+          ? `Book queued for ${recipientName}. It will arrive on your Kindle shortly.`
+          : 'Book queued for Send to Kindle. It will arrive on your Kindle shortly.',
+      };
+    }
+    if (sendStatus === 'no_provider') {
+      return { error: 'Email sending is not configured yet. Set up an email provider in BookOrbit Settings -> Email.' };
+    }
+    if (sendStatus === 'no_recipient') {
+      return { error: 'Add your @kindle.com email address in BookOrbit Settings -> Email to use Send to Kindle.' };
+    }
+    if (sendStatus === 'no_permission') {
+      return { error: 'Your account does not have permission to send books by email.' };
+    }
+    if (sendStatus === 'error') {
+      return { error: 'Could not send that book right now. Check your Email Settings or Send History in BookOrbit.' };
+    }
+    return {};
   }
 
   private async resolveSession(req: FastifyRequest): Promise<AuthenticatedEreaderSession | null> {
@@ -471,7 +737,7 @@ export class EreaderPortalController {
     return this.authService.authenticateDevice(token);
   }
 
-  private async renderPairingView(req: FastifyRequest, reply: FastifyReply, pairUrl: string, pairStatus?: string) {
+  private async renderPairingView(mode: EreaderPortalMode, req: FastifyRequest, reply: FastifyReply, pairUrl: string, pairStatus?: string) {
     const cookieCfg = this.authService.getCookieConfig();
     const pairSecret = readCookie(req, cookieCfg.pairCookieName);
     const activePairing = pairSecret ? await this.authService.getPairingStatus(pairSecret) : null;
@@ -499,6 +765,7 @@ export class EreaderPortalController {
       return this.sendHtml(
         reply,
         renderPairingPage({
+          mode,
           pairUrl,
           error: 'Pairing was declined. Tap Get Pairing Code to try again.',
         }),
@@ -511,6 +778,7 @@ export class EreaderPortalController {
     return this.sendHtml(
       reply,
       renderPairingPage({
+        mode,
         pairUrl,
         code: activePairing?.userCode,
         status: activePairing?.status,

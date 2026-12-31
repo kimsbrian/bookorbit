@@ -18,6 +18,10 @@ import type { EreaderDeviceRow, EreaderPairingCodeRow } from '../../db/schema';
 import { AuditEventsService } from '../audit/audit-events.service';
 import { AuthService } from '../auth/auth.service';
 import { BookService } from '../book/book.service';
+import { EmailPreferencesService } from '../email/email-preferences.service';
+import { EmailRecipientService } from '../email/email-recipient.service';
+import { EmailSendLogService } from '../email/email-send-log.service';
+import { EmailSendOrchestrator } from '../email/email-send-orchestrator.service';
 import { OpdsBookService } from '../opds/opds-book.service';
 import { ScannerService } from '../scanner/scanner.service';
 import { EreaderApiController } from './ereader-api.controller';
@@ -25,7 +29,6 @@ import { EreaderAuthService } from './ereader-auth.service';
 import { EreaderPortalController } from './ereader-portal.controller';
 import { EreaderRepository } from './ereader.repository';
 import { EreaderSettingsService } from './ereader-settings.service';
-import { EreaderShortcutController } from './ereader-shortcut.controller';
 
 function makeActor(overrides: Partial<RequestUser> = {}): RequestUser {
   return {
@@ -40,7 +43,7 @@ function makeActor(overrides: Partial<RequestUser> = {}): RequestUser {
     settings: {},
     avatarUrl: null,
     provisioningMethod: 'oidc',
-    permissions: [Permission.ManageAppSettings, Permission.ManageUsers],
+    permissions: [Permission.ManageAppSettings, Permission.ManageUsers, Permission.LibraryDownload, Permission.EmailSend],
     contentFilters: { maxAgeRating: null, blockedTags: [], blockedGenres: [] },
     ...overrides,
   };
@@ -78,7 +81,7 @@ function extractHiddenInput(html: string, fieldName: string): string | undefined
   return match?.[1];
 }
 
-describe('E-Reader Portal HTTP integration', () => {
+describe('E-Reader Portal HTTP integration (/kindle and /kobo)', () => {
   let app: NestFastifyApplication;
   let tempDir: string;
   let sampleEpubPath: string;
@@ -89,6 +92,46 @@ describe('E-Reader Portal HTTP integration', () => {
   let nextDeviceId = 1;
   const pairings: EreaderPairingCodeRow[] = [];
   const devices: EreaderDeviceRow[] = [];
+  const latestSendsByBook = new Map<number, { bookId: number; status: string; createdAt: Date; sentAt: Date | null }>();
+
+  const emailSendMock = vi.fn().mockImplementation((dto: { bookIds?: number[] }) => {
+    const bookId = dto.bookIds?.[0];
+    if (bookId) {
+      latestSendsByBook.set(bookId, {
+        bookId,
+        status: 'pending',
+        createdAt: new Date('2026-12-31T22:00:00Z'),
+        sentAt: null,
+      });
+    }
+    return Promise.resolve({ queued: 1 });
+  });
+
+  const emailRecipientFindAllMock = vi.fn().mockResolvedValue([
+    {
+      id: 42,
+      userId: 7,
+      name: "Brian's Kindle",
+      email: 'brian@kindle.com',
+      deviceType: 'kindle',
+      preferredFormat: 'epub',
+      readAloudDelivery: null,
+      defaultTemplateId: null,
+    },
+  ]);
+
+  const emailPrefsGetForUserMock = vi.fn().mockResolvedValue({
+    userId: 7,
+    defaultProviderId: 1,
+    defaultRecipientId: 42,
+    defaultTemplateId: null,
+  });
+
+  const emailSendLogFindLatestMock = vi
+    .fn()
+    .mockImplementation((_userId: number, _recipientId: number, _email: string, bookIds: number[]) =>
+      Promise.resolve(bookIds.map((id) => latestSendsByBook.get(id)).filter(Boolean)),
+    );
 
   const repoMock = {
     createPairingCode: vi.fn((input) => {
@@ -184,8 +227,10 @@ describe('E-Reader Portal HTTP integration', () => {
     getSettings: vi.fn(() =>
       Promise.resolve({
         enabled,
+        autoRedirect: true,
         sessionDays,
-        portalUrl: 'http://localhost:3000/ereader',
+        kindleUrl: 'http://localhost:3000/kindle',
+        koboUrl: 'http://localhost:3000/kobo',
         pairUrl: 'http://localhost:3000/pair',
       }),
     ),
@@ -194,8 +239,10 @@ describe('E-Reader Portal HTTP integration', () => {
       if (patch.sessionDays !== undefined) sessionDays = patch.sessionDays;
       return Promise.resolve({
         enabled,
+        autoRedirect: true,
         sessionDays,
-        portalUrl: 'http://localhost:3000/ereader',
+        kindleUrl: 'http://localhost:3000/kindle',
+        koboUrl: 'http://localhost:3000/kobo',
         pairUrl: 'http://localhost:3000/pair',
       });
     }),
@@ -212,13 +259,17 @@ describe('E-Reader Portal HTTP integration', () => {
           throttlers: [{ name: 'default', ttl: 60_000, limit: 120 }],
         }),
       ],
-      controllers: [EreaderPortalController, EreaderShortcutController, EreaderApiController],
+      controllers: [EreaderPortalController, EreaderApiController],
       providers: [
         EreaderAuthService,
         { provide: EreaderRepository, useValue: repoMock },
         { provide: EreaderSettingsService, useValue: settingsServiceMock },
         { provide: AuthService, useValue: { findActingUser: vi.fn().mockResolvedValue(makeActor()) } },
         { provide: AuditEventsService, useValue: { emit: vi.fn() } },
+        { provide: EmailSendOrchestrator, useValue: { send: emailSendMock } },
+        { provide: EmailRecipientService, useValue: { findAll: emailRecipientFindAllMock } },
+        { provide: EmailPreferencesService, useValue: { getForUser: emailPrefsGetForUserMock } },
+        { provide: EmailSendLogService, useValue: { findLatestByBookIds: emailSendLogFindLatestMock } },
         {
           provide: OpdsBookService,
           useValue: {
@@ -272,7 +323,7 @@ describe('E-Reader Portal HTTP integration', () => {
     }).compile();
 
     app = moduleRef.createNestApplication<NestFastifyApplication>(new FastifyAdapter());
-    app.setGlobalPrefix('api/v1', { exclude: ['ereader', 'ereader/{*path}', 'kindle'] });
+    app.setGlobalPrefix('api/v1', { exclude: ['kindle', 'kindle/{*path}', 'kobo', 'kobo/{*path}'] });
     app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
     app.useGlobalFilters(new GlobalExceptionFilter());
     await app.register(fastifyCookie as never);
@@ -290,26 +341,29 @@ describe('E-Reader Portal HTTP integration', () => {
     sessionDays = 90;
     pairings.length = 0;
     devices.length = 0;
+    latestSendsByBook.clear();
+    emailSendMock.mockClear();
   });
 
-  it('redirects /kindle shortcut to /ereader', async () => {
-    const res = await app.inject({ method: 'GET', url: '/kindle' });
-    expect(res.statusCode).toBe(302);
-    expect(res.headers.location).toBe('/ereader');
-    expect(res.headers['cache-control']).toContain('no-store');
-  });
-
-  it('returns 403 monochrome HTML with strict CSP when portal is disabled', async () => {
+  it('does not expose legacy /ereader endpoint', async () => {
+    enabled = true;
     const res = await app.inject({ method: 'GET', url: '/ereader' });
-    expect(res.statusCode).toBe(403);
-    expect(res.headers['content-type']).toContain('text/html');
-    expect(res.headers['content-security-policy']).toContain("default-src 'none'");
-    expect(res.headers['cache-control']).toContain('no-store');
-    expect(res.headers['referrer-policy']).toBe('no-referrer');
-    expect(res.body.toLowerCase()).not.toContain('<script');
+    expect(res.statusCode).toBe(404);
   });
 
-  it('runs the full pairing, browse, download, security isolation, and CSRF-protected logout flow', async () => {
+  it('returns 403 monochrome HTML with strict CSP when portal is disabled on /kindle and /kobo', async () => {
+    for (const url of ['/kindle', '/kobo']) {
+      const res = await app.inject({ method: 'GET', url });
+      expect(res.statusCode).toBe(403);
+      expect(res.headers['content-type']).toContain('text/html');
+      expect(res.headers['content-security-policy']).toContain("default-src 'none'");
+      expect(res.headers['cache-control']).toContain('no-store');
+      expect(res.headers['referrer-policy']).toBe('no-referrer');
+      expect(res.body.toLowerCase()).not.toContain('<script');
+    }
+  });
+
+  it('runs pairing, /kindle Send to Kindle (with CSRF, open-redirect protection, persistent status), /kobo EPUB download, and logout', async () => {
     const enableRes = await app.inject({
       method: 'PATCH',
       url: '/api/v1/ereader-portal/settings',
@@ -319,23 +373,24 @@ describe('E-Reader Portal HTTP integration', () => {
     expect(enableRes.statusCode).toBe(200);
     expect(enableRes.json()).toMatchObject({ enabled: true, sessionDays: 30 });
 
-    const welcomeRes = await app.inject({ method: 'GET', url: '/ereader' });
+    const welcomeRes = await app.inject({ method: 'GET', url: '/kindle' });
     expect(welcomeRes.statusCode).toBe(200);
-    expect(welcomeRes.body).toContain('/ereader/pair/start');
+    expect(welcomeRes.body).toContain('/kindle/pair/start');
 
     const startRes = await app.inject({
       method: 'POST',
-      url: '/ereader/pair/start',
+      url: '/kindle/pair/start',
       headers: { 'user-agent': 'Mozilla/5.0 Kindle/3.0', 'content-type': 'application/x-www-form-urlencoded' },
       payload: '',
     });
     expect(startRes.statusCode).toBe(303);
+    expect(startRes.headers.location).toBe('/kindle');
     const pairCookie = extractSetCookieValue(startRes.headers, 'bookorbit_ereader_pair');
     expect(pairCookie).toBeTruthy();
 
     const codePage = await app.inject({
       method: 'GET',
-      url: '/ereader',
+      url: '/kindle',
       headers: { cookie: `bookorbit_ereader_pair=${pairCookie}` },
     });
     expect(codePage.statusCode).toBe(200);
@@ -347,7 +402,7 @@ describe('E-Reader Portal HTTP integration', () => {
 
     const earlyComplete = await app.inject({
       method: 'POST',
-      url: '/ereader/pair/complete',
+      url: '/kindle/pair/complete',
       headers: {
         cookie: `bookorbit_ereader_pair=${pairCookie}`,
         'content-type': 'application/x-www-form-urlencoded',
@@ -355,7 +410,7 @@ describe('E-Reader Portal HTTP integration', () => {
       payload: `_csrf=${encodeURIComponent(pairCsrf!)}`,
     });
     expect(earlyComplete.statusCode).toBe(303);
-    expect(earlyComplete.headers.location).toBe('/ereader?pairStatus=waiting');
+    expect(earlyComplete.headers.location).toBe('/kindle?pairStatus=waiting');
 
     const lookupRes = await app.inject({
       method: 'POST',
@@ -376,7 +431,7 @@ describe('E-Reader Portal HTTP integration', () => {
 
     const completeRes = await app.inject({
       method: 'POST',
-      url: '/ereader/pair/complete',
+      url: '/kindle/pair/complete',
       headers: {
         cookie: `bookorbit_ereader_pair=${pairCookie}`,
         'content-type': 'application/x-www-form-urlencoded',
@@ -384,7 +439,7 @@ describe('E-Reader Portal HTTP integration', () => {
       payload: `_csrf=${encodeURIComponent(pairCsrf!)}`,
     });
     expect(completeRes.statusCode).toBe(303);
-    expect(completeRes.headers.location).toBe('/ereader');
+    expect(completeRes.headers.location).toBe('/kindle');
     const sessionCookie = extractSetCookieValue(completeRes.headers, 'bookorbit_ereader_session');
     expect(sessionCookie).toBeTruthy();
 
@@ -396,28 +451,99 @@ describe('E-Reader Portal HTTP integration', () => {
     });
     expect(apiAttempt.statusCode).toBe(401);
 
-    const libraryPage = await app.inject({
+    // /kindle shows Send to Kindle and hides raw EPUB downloads.
+    const kindlePage = await app.inject({
       method: 'GET',
-      url: '/ereader',
+      url: '/kindle',
       headers: { cookie: `bookorbit_ereader_session=${sessionCookie}` },
     });
-    expect(libraryPage.statusCode).toBe(200);
-    expect(libraryPage.body).toContain('Living Room Kindle');
-    expect(libraryPage.body).toContain('Dune');
-    expect(libraryPage.body).toContain('/ereader/books/101/download/55');
-    expect(libraryPage.body.toLowerCase()).not.toContain('<script');
+    expect(kindlePage.statusCode).toBe(200);
+    expect(kindlePage.body).toContain('BookOrbit Kindle');
+    expect(kindlePage.body).toContain('Sending to: Brian&#39;s Kindle');
+    expect(kindlePage.body).toContain('/kindle/books/101/send');
+    expect(kindlePage.body).not.toContain('Download EPUB');
+    expect(kindlePage.body.toLowerCase()).not.toContain('<script');
 
-    const detailPage = await app.inject({
+    // Direct download is not allowed on /kindle.
+    const kindleDownloadAttempt = await app.inject({
       method: 'GET',
-      url: '/ereader/books/101',
+      url: '/kindle/books/101/download/55',
       headers: { cookie: `bookorbit_ereader_session=${sessionCookie}` },
     });
-    expect(detailPage.statusCode).toBe(200);
-    expect(detailPage.body).toContain('Arrakis story');
+    expect(kindleDownloadAttempt.statusCode).toBe(404);
+
+    // Forged CSRF on Send to Kindle is rejected.
+    const forgedSend = await app.inject({
+      method: 'POST',
+      url: '/kindle/books/101/send',
+      headers: {
+        cookie: `bookorbit_ereader_session=${sessionCookie}`,
+        'content-type': 'application/x-www-form-urlencoded',
+      },
+      payload: '_csrf=forged',
+    });
+    expect(forgedSend.statusCode).toBe(403);
+    expect(emailSendMock).not.toHaveBeenCalled();
+
+    // Valid CSRF triggers EmailSendOrchestrator.send() and sanitizes untrusted returnTo.
+    const sessionCsrf = extractHiddenInput(kindlePage.body, '_csrf');
+    const sendRes = await app.inject({
+      method: 'POST',
+      url: '/kindle/books/101/send',
+      headers: {
+        cookie: `bookorbit_ereader_session=${sessionCookie}`,
+        'content-type': 'application/x-www-form-urlencoded',
+      },
+      payload: `_csrf=${encodeURIComponent(sessionCsrf!)}&returnTo=${encodeURIComponent('https://evil.example/phish')}`,
+    });
+    expect(sendRes.statusCode).toBe(303);
+    expect(sendRes.headers.location).toBe('/kindle?sendStatus=queued');
+    expect(emailSendMock).toHaveBeenCalledWith({ bookIds: [101], recipientIds: [42] }, expect.objectContaining({ id: 7 }));
+
+    // Reloading /kindle shows the queued banner and persistent send status from email_send_log.
+    const afterSendPage = await app.inject({
+      method: 'GET',
+      url: '/kindle?sendStatus=queued',
+      headers: { cookie: `bookorbit_ereader_session=${sessionCookie}` },
+    });
+    expect(afterSendPage.statusCode).toBe(200);
+    expect(afterSendPage.body).toContain('Book queued for Brian&#39;s Kindle');
+    expect(afterSendPage.body).toContain('Sending to Kindle...');
+    expect(afterSendPage.body).toContain('Send Again');
+
+    // Same session works seamlessly on /kobo with direct raw EPUB download and no Send to Kindle endpoint.
+    const koboPage = await app.inject({
+      method: 'GET',
+      url: '/kobo',
+      headers: { cookie: `bookorbit_ereader_session=${sessionCookie}` },
+    });
+    expect(koboPage.statusCode).toBe(200);
+    expect(koboPage.body).toContain('BookOrbit Kobo');
+    expect(koboPage.body).toContain('/kobo/books/101/download/55');
+    expect(koboPage.body).not.toContain('Send to Kindle');
+
+    const koboSendAttempt = await app.inject({
+      method: 'POST',
+      url: '/kobo/books/101/send',
+      headers: {
+        cookie: `bookorbit_ereader_session=${sessionCookie}`,
+        'content-type': 'application/x-www-form-urlencoded',
+      },
+      payload: `_csrf=${encodeURIComponent(sessionCsrf!)}`,
+    });
+    expect(koboSendAttempt.statusCode).toBe(404);
+
+    const koboDetailPage = await app.inject({
+      method: 'GET',
+      url: '/kobo/books/101',
+      headers: { cookie: `bookorbit_ereader_session=${sessionCookie}` },
+    });
+    expect(koboDetailPage.statusCode).toBe(200);
+    expect(koboDetailPage.body).toContain('Arrakis story');
 
     const downloadRes = await app.inject({
       method: 'GET',
-      url: '/ereader/books/101/download/55',
+      url: '/kobo/books/101/download/55',
       headers: { cookie: `bookorbit_ereader_session=${sessionCookie}` },
     });
     expect(downloadRes.statusCode).toBe(200);
@@ -428,7 +554,7 @@ describe('E-Reader Portal HTTP integration', () => {
     // Logout without valid CSRF is rejected.
     const badLogout = await app.inject({
       method: 'POST',
-      url: '/ereader/logout',
+      url: '/kindle/logout',
       headers: {
         cookie: `bookorbit_ereader_session=${sessionCookie}`,
         'content-type': 'application/x-www-form-urlencoded',
@@ -437,10 +563,9 @@ describe('E-Reader Portal HTTP integration', () => {
     });
     expect(badLogout.statusCode).toBe(403);
 
-    const sessionCsrf = extractHiddenInput(libraryPage.body, '_csrf');
     const goodLogout = await app.inject({
       method: 'POST',
-      url: '/ereader/logout',
+      url: '/kindle/logout',
       headers: {
         cookie: `bookorbit_ereader_session=${sessionCookie}`,
         'content-type': 'application/x-www-form-urlencoded',
@@ -448,25 +573,24 @@ describe('E-Reader Portal HTTP integration', () => {
       payload: `_csrf=${encodeURIComponent(sessionCsrf!)}`,
     });
     expect(goodLogout.statusCode).toBe(303);
-    expect(goodLogout.headers.location).toBe('/ereader?pairStatus=signed_out');
+    expect(goodLogout.headers.location).toBe('/kindle?pairStatus=signed_out');
 
-    // Reusing the revoked session cookie returns to the pairing screen.
     const afterLogout = await app.inject({
       method: 'GET',
-      url: '/ereader',
+      url: '/kindle',
       headers: { cookie: `bookorbit_ereader_session=${sessionCookie}` },
     });
     expect(afterLogout.statusCode).toBe(200);
     expect(afterLogout.body).toContain('Get Pairing Code');
   });
 
-  it('enforces @Throttle rate limits on /ereader/pair/start with HTTP 429', async () => {
+  it('enforces @Throttle rate limits on /kindle/pair/start with HTTP 429', async () => {
     enabled = true;
     const statuses: number[] = [];
     for (let i = 0; i < 12; i++) {
       const res = await app.inject({
         method: 'POST',
-        url: '/ereader/pair/start',
+        url: '/kindle/pair/start',
         remoteAddress: '203.0.113.77',
         headers: { 'content-type': 'application/x-www-form-urlencoded' },
         payload: '',

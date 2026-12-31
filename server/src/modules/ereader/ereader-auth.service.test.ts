@@ -84,8 +84,10 @@ describe('EreaderAuthService', () => {
       isEnabled: vi.fn().mockResolvedValue(true),
       getSettings: vi.fn().mockResolvedValue({
         enabled: true,
+        autoRedirect: true,
         sessionDays: 90,
-        portalUrl: 'https://books.example.com/ereader',
+        kindleUrl: 'https://books.example.com/kindle',
+        koboUrl: 'https://books.example.com/kobo',
         pairUrl: 'https://books.example.com/pair',
       }),
     };
@@ -180,14 +182,24 @@ describe('EreaderAuthService', () => {
   });
 
   describe('approvePairingCode and denyPairingCode', () => {
-    it('blocks shared accounts and accounts without LibraryDownload from approving pairings', async () => {
+    it('blocks shared accounts and accounts without LibraryDownload or EmailSend from approving pairings', async () => {
       const shared = makeUser({ provisioningMethod: 'shared' });
       await expect(service.approvePairingCode('ABCD-2345', 'Kindle', shared)).rejects.toThrow(ForbiddenException);
       await expect(service.lookupPairingCode('ABCD-2345', shared)).rejects.toThrow(ForbiddenException);
 
-      const noDownload = makeUser({ permissions: [] });
-      await expect(service.approvePairingCode('ABCD-2345', 'Kindle', noDownload)).rejects.toThrow(ForbiddenException);
-      await expect(service.lookupPairingCode('ABCD-2345', noDownload)).rejects.toThrow(ForbiddenException);
+      const noPerm = makeUser({ permissions: [] });
+      await expect(service.approvePairingCode('ABCD-2345', 'Kindle', noPerm)).rejects.toThrow(ForbiddenException);
+      await expect(service.lookupPairingCode('ABCD-2345', noPerm)).rejects.toThrow(ForbiddenException);
+
+      const emailOnly = makeUser({ permissions: [Permission.EmailSend] });
+      repo.findPairingByUserCode.mockResolvedValueOnce({
+        id: 6,
+        userCode: 'ABCD2345',
+        status: 'pending',
+        userAgentHint: 'Kindle E-Reader',
+        expiresAt: new Date(Date.now() + 60_000),
+      });
+      await expect(service.lookupPairingCode('ABCD-2345', emailOnly)).resolves.toMatchObject({ code: 'ABCD-2345' });
     });
 
     it('rejects malformed, missing, and already-processed pairing codes', async () => {

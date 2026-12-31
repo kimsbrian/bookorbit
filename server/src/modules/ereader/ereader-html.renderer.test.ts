@@ -11,13 +11,37 @@ function assertZeroJavaScriptAndExternalAssets(html: string) {
   expect(lower).not.toMatch(/<img[^>]+src=/);
 }
 
+const SAMPLE_BOOK = {
+  id: 101,
+  title: 'Dune',
+  folderPath: '/books/dune',
+  addedAt: new Date(),
+  updatedAt: new Date(),
+  coverVersion: new Date(),
+  description: '<p>Desert <b>planet</b></p>',
+  seriesId: 1,
+  seriesName: 'Dune',
+  seriesIndex: '1',
+  language: 'en',
+  publisher: 'Chilton',
+  isbn13: '9780441172719',
+  hasCover: false,
+  authors: ['Frank Herbert'],
+  files: [
+    { id: 1, format: 'epub' },
+    { id: 2, format: 'm4b' },
+  ],
+};
+
 describe('ereader-html.renderer', () => {
-  it('produces zero-JavaScript, self-contained HTML across all pages', () => {
+  it('produces zero-JavaScript, self-contained HTML across Kindle and Kobo pages', () => {
     const pages = [
-      renderDisabledPage(),
-      renderErrorPage('Error', 'Something happened'),
-      renderPairingPage({ pairUrl: 'https://books.example.com/pair' }),
+      renderDisabledPage('kindle'),
+      renderDisabledPage('kobo'),
+      renderErrorPage('kindle', 'Error', 'Something happened'),
+      renderPairingPage({ mode: 'kindle', pairUrl: 'https://books.example.com/pair' }),
       renderPairingPage({
+        mode: 'kobo',
         pairUrl: 'https://books.example.com/pair',
         code: 'ABCD-2345',
         status: 'pending',
@@ -25,6 +49,7 @@ describe('ereader-html.renderer', () => {
         expiresInMinutes: 9,
       }),
       renderBrowsePage({
+        mode: 'kindle',
         deviceName: 'Kindle Paperwhite',
         username: 'brian',
         csrfToken: 'session-csrf',
@@ -35,56 +60,39 @@ describe('ereader-html.renderer', () => {
         page: 1,
         pageSize: 20,
         total: 1,
-        books: [
-          {
-            id: 101,
-            title: 'Dune',
-            folderPath: '/books/dune',
-            addedAt: new Date(),
-            updatedAt: new Date(),
-            coverVersion: new Date(),
-            description: '<p>Desert planet</p>',
-            seriesId: 1,
-            seriesName: 'Dune',
-            seriesIndex: '1',
-            language: 'en',
-            publisher: 'Chilton',
-            isbn13: '9780441172719',
-            hasCover: false,
-            authors: ['Frank Herbert'],
-            files: [
-              { id: 1, format: 'epub' },
-              { id: 2, format: 'm4b' },
-            ],
-          },
-        ],
+        books: [SAMPLE_BOOK],
+        kindleRecipientName: 'My Kindle',
+      }),
+      renderBrowsePage({
+        mode: 'kobo',
+        deviceName: 'Kobo Clara',
+        username: 'brian',
+        csrfToken: 'session-csrf',
+        libraries: [{ id: 1, name: 'Fiction', bookCount: 12 }],
+        selectedLibraryId: 1,
+        query: 'dune',
+        sort: 'recent',
+        page: 1,
+        pageSize: 20,
+        total: 1,
+        books: [SAMPLE_BOOK],
       }),
       renderBookDetailPage({
+        mode: 'kindle',
         deviceName: 'Kindle Paperwhite',
         username: 'brian',
         csrfToken: 'session-csrf',
-        backHref: '/ereader',
-        book: {
-          id: 101,
-          title: 'Dune',
-          folderPath: '/books/dune',
-          addedAt: new Date(),
-          updatedAt: new Date(),
-          coverVersion: new Date(),
-          description: '<p>Desert <b>planet</b></p>',
-          seriesId: 1,
-          seriesName: 'Dune',
-          seriesIndex: '1',
-          language: 'en',
-          publisher: 'Chilton',
-          isbn13: '9780441172719',
-          hasCover: false,
-          authors: ['Frank Herbert'],
-          files: [
-            { id: 1, format: 'epub' },
-            { id: 2, format: 'mp3' },
-          ],
-        },
+        backHref: '/kindle',
+        book: SAMPLE_BOOK,
+        kindleRecipientName: 'My Kindle',
+      }),
+      renderBookDetailPage({
+        mode: 'kobo',
+        deviceName: 'Kobo Clara',
+        username: 'brian',
+        csrfToken: 'session-csrf',
+        backHref: '/kobo',
+        book: SAMPLE_BOOK,
       }),
     ];
 
@@ -95,8 +103,35 @@ describe('ereader-html.renderer', () => {
     }
   });
 
-  it('filters out audio-only files from e-reader download links', () => {
+  it('renders Send to Kindle actions with persistent status badges and no raw EPUB downloads on /kindle', () => {
     const html = renderBrowsePage({
+      mode: 'kindle',
+      deviceName: 'Kindle Paperwhite',
+      username: 'brian',
+      csrfToken: 'csrf-123',
+      libraries: [],
+      query: '',
+      sort: 'recent',
+      page: 1,
+      pageSize: 20,
+      total: 1,
+      books: [SAMPLE_BOOK],
+      kindleRecipientName: 'Living Room Kindle',
+      sendStatusByBookId: new Map([[101, { status: 'sent', createdAt: new Date('2026-12-31T12:00:00Z'), sentAt: new Date('2026-12-31T12:01:00Z') }]]),
+    });
+
+    expect(html).toContain('BookOrbit Kindle');
+    expect(html).toContain('Sending to: Living Room Kindle');
+    expect(html).toContain('Sent to Kindle (Dec 31)');
+    expect(html).toContain('action="/kindle/books/101/send"');
+    expect(html).toContain('Send Again');
+    expect(html).not.toContain('Download EPUB');
+    expect(html).not.toContain('/download/');
+  });
+
+  it('filters out audio-only files from /kobo download links', () => {
+    const html = renderBrowsePage({
+      mode: 'kobo',
       deviceName: 'Kobo',
       username: 'brian',
       csrfToken: 'csrf',
@@ -108,21 +143,9 @@ describe('ereader-html.renderer', () => {
       total: 1,
       books: [
         {
+          ...SAMPLE_BOOK,
           id: 5,
           title: 'Hybrid Book',
-          folderPath: '/books/hybrid',
-          addedAt: new Date(),
-          updatedAt: new Date(),
-          coverVersion: new Date(),
-          description: null,
-          seriesId: null,
-          seriesName: null,
-          seriesIndex: null,
-          language: null,
-          publisher: null,
-          isbn13: null,
-          hasCover: false,
-          authors: ['Author'],
           files: [
             { id: 11, format: 'epub' },
             { id: 12, format: 'm4b' },
@@ -132,14 +155,18 @@ describe('ereader-html.renderer', () => {
       ],
     });
 
+    expect(html).toContain('BookOrbit Kobo');
+    expect(html).toContain('/kobo/books/5/download/11');
     expect(html).toContain('Download EPUB');
     expect(html).not.toContain('Download M4B');
     expect(html).not.toContain('Download MP3');
+    expect(html).not.toContain('Send to Kindle');
   });
 
   it('escapes HTML injection payloads in user-supplied and metadata fields', () => {
     const xss = '<script>alert("xss")</script><img src=x onerror=alert(1)>';
     const html = renderBrowsePage({
+      mode: 'kindle',
       deviceName: xss,
       username: xss,
       csrfToken: 'safe-token',
@@ -149,24 +176,15 @@ describe('ereader-html.renderer', () => {
       page: 1,
       pageSize: 20,
       total: 1,
+      kindleRecipientName: xss,
       books: [
         {
+          ...SAMPLE_BOOK,
           id: 1,
           title: xss,
-          folderPath: '/books/x',
-          addedAt: new Date(),
-          updatedAt: new Date(),
-          coverVersion: new Date(),
           description: xss,
-          seriesId: null,
           seriesName: xss,
-          seriesIndex: '1',
-          language: null,
-          publisher: null,
-          isbn13: null,
-          hasCover: false,
           authors: [xss],
-          files: [{ id: 1, format: 'epub' }],
         },
       ],
     });

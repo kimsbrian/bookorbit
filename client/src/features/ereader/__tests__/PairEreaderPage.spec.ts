@@ -42,7 +42,8 @@ describe('PairEreaderPage.vue', () => {
       jsonResponse({
         enabled: false,
         sessionDays: 90,
-        portalUrl: 'https://books.example.com/ereader',
+        kindleUrl: 'https://books.example.com/kindle',
+        koboUrl: 'https://books.example.com/kobo',
         pairUrl: 'https://books.example.com/pair',
       }),
     )
@@ -60,7 +61,8 @@ describe('PairEreaderPage.vue', () => {
         return jsonResponse({
           enabled: true,
           sessionDays: 90,
-          portalUrl: 'https://books.example.com/ereader',
+          kindleUrl: 'https://books.example.com/kindle',
+          koboUrl: 'https://books.example.com/kobo',
           pairUrl: 'https://books.example.com/pair',
         })
       }

@@ -273,33 +273,37 @@ Google Web OAuth clients reject custom-scheme redirect URIs such as `bookorbit:/
 
 ---
 
-### CUST-10: Lightweight E-Reader Portal & Device Pairing (`/ereader` and `/pair`)
+### CUST-10: Lightweight E-Reader Portals & Device Pairing (`/kindle`, `/kobo`, and `/pair`)
 
 **Status:** Implemented
 
 **Intent:**
 
-Provide a fast, server-rendered, JavaScript-free browser portal at `/ereader` designed for older Kindle and Kobo e-ink browsers that cannot run Google OIDC or heavy SPA bundles, paired through a phone or computer at `/pair` with persistent, individually revocable, restricted device sessions and UI-only configuration in **Settings -> Devices -> E-Reader Portal**.
+Provide fast, server-rendered, JavaScript-free browser portals at `/kindle` (1-tap Send to Kindle email delivery with persistent status from `email_send_log`) and `/kobo` (direct raw EPUB/ebook downloads) designed for older e-ink browsers that cannot run Google OIDC or heavy SPA bundles, paired through a phone or computer at `/pair` with persistent, individually revocable, restricted device sessions and UI-only configuration in **Settings -> Devices -> E-Reader Portal**.
 
 **Invariants:**
 
 1. Opt-in and disabled by default (`ereader_enabled` stored in `app_settings`, managed through the BookOrbit Settings UI toggle with no Docker env flags required).
-2. Zero JavaScript on all `/ereader` pages: no `<script>` tags, no inline event handlers, no external assets, and strict CSP (`default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`).
+2. Zero JavaScript on all `/kindle` and `/kobo` pages: no `<script>` tags, no inline event handlers, no external assets, and strict CSP (`default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`).
 3. Google OAuth never runs on the e-reader. Pairing follows RFC 8628 security principles: an 8-character unambiguous human-readable code (`XXXX-XXXX`, 10-minute TTL, bounded to 100 pending rows via PostgreSQL advisory lock) PLUS a separate 256-bit `HttpOnly` pairing cookie secret stored hashed at rest (`ereader:v1:pair_secret`). The human-readable code alone never grants access.
 4. Strict cryptographic and storage isolation from `CUST-09` (OIDC mobile callback relay): separate database tables (`ereader_pairing_codes`, `ereader_devices`), separate domain-separated SHA-256 hash namespaces (`ereader:v1:pair_secret`, `ereader:v1:session_token`, `ereader:v1:session_csrf`, `ereader:v1:pair_csrf`), and separate lifecycles.
-5. E-reader session cookies are restricted strictly to `/ereader/*` (read-only library browse, search, book detail, ebook download, and CSRF-protected sign-out) and cannot authenticate `/api/v1/*` endpoints.
-6. Every `/ereader` request re-validates active device status and re-loads the owning user via `AuthService.findActingUser()`, immediately denying access when a device is revoked or a user is disabled, and enforcing user library scope and content filters via `OpdsBookService`.
-7. Audio-only books and audio files are excluded from `/ereader` browse and download routes; read-along EPUBs default to `audioless_epub` delivery via `DeliverySelectionService`.
-8. Shared accounts and `DemoRestricted` accounts cannot approve device pairings. Non-owners without `Permission.ManageUsers` cannot list other users' devices or revoke another user's device.
-9. Convenience routing only (never security decisions): `GET /kindle` redirects to `/ereader`; when `ereader_enabled` and `ereader_auto_redirect` are both on, top-level HTML requests to `/` or `/login` from dedicated e-ink UAs (Kobo, Kindle excluding Fire Silk, PocketBook, tolino) redirect `302` to `/ereader` with `Vary: User-Agent`, `Cache-Control: no-store`, and a `/?full=1` opt-out; `client/index.html` includes a `<noscript>` and CSP-safe `<script nomodule src="/legacy-ereader.js">` fallback invisible to modern browsers.
+5. E-reader session cookies are restricted strictly to `/kindle/*` and `/kobo/*` (library browse, search, book detail, CSRF-protected Send to Kindle on `/kindle`, direct ebook download on `/kobo`, and CSRF-protected sign-out) and cannot authenticate `/api/v1/*` endpoints.
+6. Endpoint-specific delivery:
+   - `/kindle` queues Send to Kindle delivery via `EmailSendOrchestrator.send()` (gated by `Permission.EmailSend`, CSRF-validated, `returnTo` strictly restricted to `/kindle*`), displays persistent per-book send status (`Sent to Kindle`, `Sending to Kindle...`, `Last send to Kindle failed`) via a single batched query against `email_send_log`, and rejects `/kindle/books/:bookId/download/:fileId` with 404.
+   - `/kobo` serves direct ebook downloads (gated by `Permission.LibraryDownload`, `audioless_epub` for read-along EPUBs via `DeliverySelectionService`), and rejects `/kobo/books/:bookId/send` with 404.
+7. Every `/kindle` and `/kobo` request re-validates active device status and re-loads the owning user via `AuthService.findActingUser()`, immediately denying access when a device is revoked or a user is disabled, and enforcing user library scope and content filters via `OpdsBookService`.
+8. Audio-only books and audio files are excluded from `/kindle` and `/kobo` browse, send, and download routes.
+9. Shared accounts, `DemoRestricted` accounts, and accounts without either `Permission.LibraryDownload` or `Permission.EmailSend` cannot approve device pairings. Non-owners without `Permission.ManageUsers` cannot list other users' devices or revoke another user's device.
+10. Convenience routing only (never security decisions): when `ereader_enabled` and `ereader_auto_redirect` are both on, top-level HTML requests to `/` or `/login` from Kindle e-ink UAs redirect `302` to `/kindle`, and Kobo/PocketBook/tolino/other e-ink UAs redirect `302` to `/kobo`, with `Vary: User-Agent`, `Cache-Control: no-store`, and a `/?full=1` opt-out (Fire Silk tablets are excluded); `client/index.html` includes a `<noscript>` and CSP-safe `<script nomodule src="/legacy-ereader.js">` fallback offering links to `/kindle` and `/kobo`.
 
 **Touchpoints:**
 
 - `packages/types/src/ereader.ts`, `packages/types/src/index.ts`
 - `server/src/common/constants/app-settings.constants.ts` (`EREADER_ENABLED`, `EREADER_AUTO_REDIRECT`, `EREADER_SESSION_DAYS`, `EREADER_MANAGED_SETTING_KEYS`)
 - `server/src/modules/app-settings/app-settings.repository.ts`, `server/src/modules/app-settings/app-settings.service.ts`
+- `server/src/modules/email/email-send-log.repository.ts`, `server/src/modules/email/email-send-log.service.ts`, `server/src/modules/email/email.module.ts`
 - `server/src/db/schema/ereader.ts`, `server/src/db/schema/index.ts`, `server/src/db/migrations/0198_add_ereader_portal.sql`, `server/src/db/migrations/meta/_journal.json`
-- `server/src/modules/ereader/` (`ereader.module.ts`, `ereader.constants.ts`, `ereader.repository.ts`, `ereader-settings.service.ts`, `ereader-auth.service.ts`, `ereader-html.renderer.ts`, `ereader-portal.controller.ts`, `ereader-shortcut.controller.ts`, `ereader-redirect.hook.ts`, `ereader-api.controller.ts`, `ereader-cleanup.job.ts`, `dto/`)
+- `server/src/modules/ereader/` (`ereader.module.ts`, `ereader.constants.ts`, `ereader.repository.ts`, `ereader-settings.service.ts`, `ereader-auth.service.ts`, `ereader-html.renderer.ts`, `ereader-portal.controller.ts`, `ereader-redirect.hook.ts`, `ereader-api.controller.ts`, `ereader-cleanup.job.ts`, `dto/`)
 - `server/src/app.module.ts`, `server/src/main.ts`, `server/src/common/logger.config.ts`
 - `client/index.html`, `client/public/legacy-ereader.js`
 - `client/src/features/ereader/PairEreaderPage.vue`, `client/src/features/ereader/components/EreaderPairCard.vue`
@@ -316,11 +320,11 @@ Provide a fast, server-rendered, JavaScript-free browser portal at `/ereader` de
 - `server/src/modules/ereader/ereader-auth.service.test.ts`
 - `server/src/modules/ereader/ereader-html.renderer.test.ts`
 - `server/src/modules/ereader/ereader-redirect.hook.test.ts`
-- `server/src/modules/ereader/ereader.http.test.ts` (HTTP-level Fastify + `ThrottlerGuard` + `GlobalExceptionFilter` + `/kindle` shortcut + cookie/CSRF/API isolation integration)
+- `server/src/modules/ereader/ereader.http.test.ts` (HTTP-level Fastify + `ThrottlerGuard` + `GlobalExceptionFilter` + `/kindle` Send to Kindle + `/kobo` EPUB download + cookie/CSRF/API isolation integration)
 - `server/test/ereader.e2e-spec.ts` (PostgreSQL 18 migration, 10-way concurrent atomic redemption, 100-code advisory-lock cap, cleanup, and user cascade delete)
 - `client/src/features/settings/__tests__/EreaderSettings.spec.ts`
 - `client/src/features/ereader/__tests__/PairEreaderPage.spec.ts`
 
 **Upstream retirement criteria:**
 
-- Can be retired if upstream BookOrbit adds a native JavaScript-free e-reader portal with device pairing and UI-managed settings.
+- Can be retired if upstream BookOrbit adds native JavaScript-free Kindle/Kobo portals with device pairing and UI-managed settings.

@@ -27,7 +27,8 @@ const settings = ref<EreaderSettings | null>(null)
 const devices = ref<EreaderDeviceSummary[]>([])
 const deviceScope = ref<'mine' | 'all'>('mine')
 
-const portalUrl = computed(() => settings.value?.portalUrl || `${window.location.origin}/ereader`)
+const kindleUrl = computed(() => settings.value?.kindleUrl || `${window.location.origin}/kindle`)
+const koboUrl = computed(() => settings.value?.koboUrl || `${window.location.origin}/kobo`)
 const pairUrl = computed(() => settings.value?.pairUrl || `${window.location.origin}/pair`)
 
 async function loadDevices() {
@@ -121,8 +122,17 @@ async function handleSessionDaysChange(event: Event) {
   }
 }
 
-async function handleCopyPortalUrl() {
-  const ok = await copyToClipboard(portalUrl.value)
+async function handleCopyKindleUrl() {
+  const ok = await copyToClipboard(kindleUrl.value)
+  if (ok) {
+    toast.success(t('settings.ereader.urlCopied'))
+  } else {
+    toast.error(t('settings.ereader.urlCopyFailed'))
+  }
+}
+
+async function handleCopyKoboUrl() {
+  const ok = await copyToClipboard(koboUrl.value)
   if (ok) {
     toast.success(t('settings.ereader.urlCopied'))
   } else {
@@ -255,10 +265,10 @@ function formatShortDate(iso: string | null): string {
         <div class="flex flex-col gap-2 bg-card px-4 py-3 md:flex-row md:items-center md:px-5">
           <div class="flex items-center gap-2 text-xs font-medium text-muted-foreground md:w-48 shrink-0">
             <BookOpen :size="14" class="shrink-0" />
-            <span>{{ t('settings.ereader.portalUrlLabel') }}</span>
+            <span>{{ t('settings.ereader.kindleUrlLabel') }}</span>
           </div>
           <input
-            :value="portalUrl"
+            :value="kindleUrl"
             readonly
             class="w-full min-w-0 truncate bg-transparent text-sm text-foreground outline-none select-all md:flex-1"
           />
@@ -266,8 +276,26 @@ function formatShortDate(iso: string | null): string {
             variant="outline"
             size="sm"
             class="w-full shrink-0 md:w-auto"
-            :aria-label="t('settings.ereader.copyPortalUrl')"
-            @click="handleCopyPortalUrl"
+            :aria-label="t('settings.ereader.copyKindleUrl')"
+            @click="handleCopyKindleUrl"
+          >
+            <Copy :size="12" />
+            {{ t('settings.reader.opds.copy') }}
+          </Button>
+        </div>
+
+        <div class="flex flex-col gap-2 bg-card px-4 py-3 md:flex-row md:items-center md:px-5">
+          <div class="flex items-center gap-2 text-xs font-medium text-muted-foreground md:w-48 shrink-0">
+            <BookOpen :size="14" class="shrink-0" />
+            <span>{{ t('settings.ereader.koboUrlLabel') }}</span>
+          </div>
+          <input :value="koboUrl" readonly class="w-full min-w-0 truncate bg-transparent text-sm text-foreground outline-none select-all md:flex-1" />
+          <Button
+            variant="outline"
+            size="sm"
+            class="w-full shrink-0 md:w-auto"
+            :aria-label="t('settings.ereader.copyKoboUrl')"
+            @click="handleCopyKoboUrl"
           >
             <Copy :size="12" />
             {{ t('settings.reader.opds.copy') }}

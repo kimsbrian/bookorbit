@@ -1,28 +1,28 @@
 import Fastify from 'fastify';
 import { describe, expect, it } from 'vitest';
 
-import { EREADER_FULL_SITE_COOKIE_NAME, isEreaderBrowserUserAgent } from './ereader.constants';
+import { EREADER_FULL_SITE_COOKIE_NAME, detectEreaderRedirectTarget, isEreaderBrowserUserAgent } from './ereader.constants';
 import { registerEreaderAutoRedirectHook } from './ereader-redirect.hook';
 
-describe('isEreaderBrowserUserAgent', () => {
-  it('matches Kobo, Kindle e-ink, PocketBook, and tolino browsers', () => {
+describe('detectEreaderRedirectTarget', () => {
+  it('routes Kindle e-ink browsers to /kindle and Kobo/other e-ink browsers to /kobo', () => {
     expect(
-      isEreaderBrowserUserAgent(
+      detectEreaderRedirectTarget(
         'Mozilla/5.0 (Linux; U; Android 2.0; en-us;) AppleWebKit/538.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/538.1 (Kobo Touch 0393/4.45.23697)',
       ),
-    ).toBe(true);
+    ).toBe('/kobo');
     expect(
-      isEreaderBrowserUserAgent(
+      detectEreaderRedirectTarget(
         'Mozilla/5.0 (X11; U; Linux armv7l like Android; en-us) AppleWebKit/531.2+ (KHTML, like Gecko) Version/5.0 Safari/533.2+ Kindle/3.0+',
       ),
-    ).toBe(true);
+    ).toBe('/kindle');
     expect(
-      isEreaderBrowserUserAgent(
+      detectEreaderRedirectTarget(
         'Mozilla/5.0 (X11; U; Linux armv7l like Android; en-us) AppleWebKit/534.26 (KHTML, like Gecko) Version/5.0 Safari/534.26',
       ),
-    ).toBe(true);
-    expect(isEreaderBrowserUserAgent('Mozilla/5.0 (Linux; PocketBook) AppleWebKit/537.36')).toBe(true);
-    expect(isEreaderBrowserUserAgent('Mozilla/5.0 (Linux; tolino vision 6) AppleWebKit/537.36')).toBe(true);
+    ).toBe('/kindle');
+    expect(detectEreaderRedirectTarget('Mozilla/5.0 (Linux; PocketBook) AppleWebKit/537.36')).toBe('/kobo');
+    expect(detectEreaderRedirectTarget('Mozilla/5.0 (Linux; tolino vision 6) AppleWebKit/537.36')).toBe('/kobo');
   });
 
   it('does not match desktop browsers, phones, or Amazon Fire Silk tablets', () => {
@@ -54,7 +54,8 @@ describe('registerEreaderAutoRedirectHook', () => {
           enabled: state.enabled,
           autoRedirect: state.autoRedirect,
           sessionDays: 90,
-          portalUrl: 'https://books.example.com/ereader',
+          kindleUrl: 'https://books.example.com/kindle',
+          koboUrl: 'https://books.example.com/kobo',
           pairUrl: 'https://books.example.com/pair',
         }),
     });
@@ -65,29 +66,30 @@ describe('registerEreaderAutoRedirectHook', () => {
     return fastify;
   }
 
-  it('redirects Kobo and Kindle HTML requests on / and /login to /ereader with Vary and Cache-Control', async () => {
+  it('redirects Kobo browsers to /kobo and Kindle browsers to /kindle on / and /login', async () => {
     const fastify = await createTestServer({ enabled: true, autoRedirect: true });
     try {
       const koboUa =
         'Mozilla/5.0 (Linux; U; Android 2.0; en-us;) AppleWebKit/538.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/538.1 (Kobo Touch 0393/4.45.23697)';
+      const kindleUa = 'Mozilla/5.0 (X11; U; Linux armv7l like Android; en-us) AppleWebKit/531.2+ Safari/533.2+ Kindle/3.0+';
 
-      const homeRes = await fastify.inject({
+      const koboHomeRes = await fastify.inject({
         method: 'GET',
         url: '/',
         headers: { 'user-agent': koboUa, accept: 'text/html,application/xhtml+xml' },
       });
-      expect(homeRes.statusCode).toBe(302);
-      expect(homeRes.headers.location).toBe('/ereader');
-      expect(homeRes.headers.vary).toBe('User-Agent');
-      expect(homeRes.headers['cache-control']).toContain('no-store');
+      expect(koboHomeRes.statusCode).toBe(302);
+      expect(koboHomeRes.headers.location).toBe('/kobo');
+      expect(koboHomeRes.headers.vary).toBe('User-Agent');
+      expect(koboHomeRes.headers['cache-control']).toContain('no-store');
 
-      const loginRes = await fastify.inject({
+      const kindleLoginRes = await fastify.inject({
         method: 'GET',
         url: '/login',
-        headers: { 'user-agent': koboUa, accept: 'text/html' },
+        headers: { 'user-agent': kindleUa, accept: 'text/html' },
       });
-      expect(loginRes.statusCode).toBe(302);
-      expect(loginRes.headers.location).toBe('/ereader');
+      expect(kindleLoginRes.statusCode).toBe(302);
+      expect(kindleLoginRes.headers.location).toBe('/kindle');
 
       // Kobo Sync and non-HTML JSON requests are never redirected.
       const syncRes = await fastify.inject({
