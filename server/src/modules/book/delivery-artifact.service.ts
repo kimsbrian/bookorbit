@@ -39,9 +39,14 @@ async function digestHandle(handle: FileHandle): Promise<string> {
 export const deliveryFileSignature = (value: Awaited<ReturnType<FileHandle['stat']>>) =>
   `${value.dev}:${value.ino}:${value.size}:${value.mtimeMs}:${value.ctimeMs}`;
 
+export type StaleDeliveryMismatchField = 'mtime' | 'sizeBytes' | 'ino';
+
 export class StaleDeliverySourceException extends ConflictException {
-  constructor() {
+  readonly mismatchedFields: readonly StaleDeliveryMismatchField[];
+
+  constructor(mismatchedFields: readonly StaleDeliveryMismatchField[] = []) {
     super({ code: 'DELIVERY_SOURCE_CHANGED', errorCode: 'DELIVERY_SOURCE_CHANGED' });
+    this.mismatchedFields = mismatchedFields;
   }
 }
 
@@ -115,12 +120,16 @@ export class DeliveryArtifactService {
           const before = await handle.stat();
           if (source.mtime) {
             const diskStat = await handle.stat({ bigint: true });
-            if (
-              Number(diskStat.mtimeMs) !== source.mtime.getTime() ||
-              (source.sizeBytes != null && Number(diskStat.size) !== source.sizeBytes) ||
-              (source.ino !== undefined && diskStat.ino !== source.ino)
-            )
-              throw new StaleDeliverySourceException();
+            const mismatchedFields: StaleDeliveryMismatchField[] = [];
+            if (Number(diskStat.mtimeMs) !== source.mtime.getTime()) mismatchedFields.push('mtime');
+            if (source.sizeBytes != null && Number(diskStat.size) !== source.sizeBytes) mismatchedFields.push('sizeBytes');
+            if (source.ino !== undefined && diskStat.ino !== source.ino) mismatchedFields.push('ino');
+            if (mismatchedFields.length > 0) {
+              this.logger.warn(
+                `[delivery.prepare] [fail] fileId=${source.id} mismatchedFields=${mismatchedFields.join(',')} errorClass=StaleDeliverySourceException error="delivery source stat mismatch" - stale delivery source detected`,
+              );
+              throw new StaleDeliverySourceException(mismatchedFields);
+            }
           }
           const revisionKey = `${source.id}:${resolvedSource}:${deliveryFileSignature(before)}`;
           const knownRevision = this.revisions.get(revisionKey);

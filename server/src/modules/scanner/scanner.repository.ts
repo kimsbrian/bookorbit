@@ -493,6 +493,7 @@ export class ScannerRepository {
       .select({
         id: bookFiles.id,
         bookId: bookFiles.bookId,
+        libraryFolderId: bookFiles.libraryFolderId,
         absolutePath: bookFiles.absolutePath,
         relPath: bookFiles.relPath,
         ino: bookFiles.ino,
@@ -505,6 +506,7 @@ export class ScannerRepository {
         durationSeconds: bookFiles.durationSeconds,
         mediaOverlayAvailable: bookFiles.mediaOverlayAvailable,
         mediaOverlayCheckedAt: bookFiles.mediaOverlayCheckedAt,
+        updatedAt: bookFiles.updatedAt,
       })
       .from(bookFiles)
       .where(eq(bookFiles.libraryFolderId, libraryFolderId));

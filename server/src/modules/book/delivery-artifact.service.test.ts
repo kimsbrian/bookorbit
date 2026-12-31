@@ -327,4 +327,30 @@ describe('DeliveryArtifactService', () => {
     await Promise.all(prepared.map((artifact) => artifact.release()));
     await (await service.prepare(source, 'original')).release();
   });
+
+  it('records differing stat fields and logs diagnostics when throwing StaleDeliverySourceException', async () => {
+    const path = join(directory, 'stale.epub');
+    await fixture(path, false);
+    const info = await stat(path);
+    const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+
+    const staleMtime = new Date(Math.floor(info.mtimeMs) - 5000);
+    const staleSize = info.size + 123;
+    const staleIno = BigInt(info.ino) + 1n;
+
+    let caught: unknown;
+    try {
+      await service.prepare({ id: 42, absolutePath: path, format: 'epub', mtime: staleMtime, sizeBytes: staleSize, ino: staleIno }, 'original');
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(Error);
+    expect((caught as { mismatchedFields?: string[] }).mismatchedFields).toEqual(['mtime', 'sizeBytes', 'ino']);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /^\[delivery\.prepare\] \[fail\] fileId=42 mismatchedFields=mtime,sizeBytes,ino errorClass=StaleDeliverySourceException /,
+      ),
+    );
+  });
 });

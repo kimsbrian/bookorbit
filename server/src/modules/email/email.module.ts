@@ -4,6 +4,7 @@ import { UserModule } from '../user/user.module';
 import { BookModule } from '../book/book.module';
 import { LibraryModule } from '../library/library.module';
 import { NotificationModule } from '../notification/notification.module';
+import { ScannerModule } from '../scanner/scanner.module';
 import { EmailAdminLogController } from './email-admin-log.controller';
 import { EmailChannelAdapter } from './email-channel.adapter';
 import { EmailChannelController } from './email-channel.controller';
@@ -38,7 +39,13 @@ import { EmailTransportService } from './email-transport.service';
 import { SystemMailService } from './system-mail.service';
 
 @Module({
-  imports: [UserModule, forwardRef(() => BookModule), forwardRef(() => LibraryModule), forwardRef(() => NotificationModule)],
+  imports: [
+    UserModule,
+    forwardRef(() => BookModule),
+    forwardRef(() => LibraryModule),
+    forwardRef(() => NotificationModule),
+    forwardRef(() => ScannerModule),
+  ],
   controllers: [
     EmailProviderController,
     EmailRecipientController,
