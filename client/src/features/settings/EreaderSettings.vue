@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { BookOpen, Copy, Tablet, Trash2 } from '@lucide/vue'
+import { BookOpen, Copy, Link2, Tablet, Trash2 } from '@lucide/vue'
 import { toast } from 'vue-sonner'
 import { EREADER_SESSION_DAYS_OPTIONS, type EreaderDeviceSummary, type EreaderSessionDays, type EreaderSettings } from '@bookorbit/types'
 
@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button'
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue'
 import { usePermissions } from '@/features/auth/composables/usePermissions'
 import EreaderPairCard from '@/features/ereader/components/EreaderPairCard.vue'
+import { formatDate } from '@/i18n/formatters'
 import { api } from '@/lib/api'
 import { copyToClipboard } from '@/lib/clipboard'
 
@@ -150,176 +151,178 @@ async function handleDeviceApproved() {
   await loadDevices()
 }
 
-function formatDate(iso: string | null): string {
+function formatShortDate(iso: string | null): string {
   if (!iso) return t('settings.ereader.neverUsed')
-  return new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
+  return formatDate(new Date(iso), { year: 'numeric', month: 'short', day: 'numeric' })
 }
 </script>
 
 <template>
-  <div class="space-y-6">
-    <div v-if="loading" class="rounded-lg border border-border bg-card p-6 text-sm text-muted-foreground">
-      {{ t('common.loading') }}
-    </div>
-
-    <div v-else-if="error" class="rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive">
-      {{ error }}
-    </div>
-
-    <template v-else-if="settings">
-      <section v-if="canManageSettings" class="space-y-5 rounded-xl border border-border bg-card p-5">
-        <div class="flex items-start justify-between gap-4">
-          <div class="space-y-1">
-            <h3 class="text-base font-semibold text-foreground">{{ t('settings.ereader.enableTitle') }}</h3>
-            <p class="text-sm text-muted-foreground">{{ t('settings.ereader.enableDescription') }}</p>
+  <div v-if="loading" class="settings-loading-state">
+    {{ t('common.loading') }}
+  </div>
+  <div v-else-if="error" class="settings-error-state">
+    {{ error }}
+  </div>
+  <template v-else-if="settings">
+    <div v-if="canManageSettings" class="mb-6">
+      <p class="settings-group-label">{{ t('settings.common.nav.ereader') }}</p>
+      <div class="settings-card">
+        <div class="settings-row">
+          <div class="min-w-0">
+            <p class="settings-label">{{ t('settings.ereader.enableTitle') }}</p>
+            <p class="settings-hint settings-prose">{{ t('settings.ereader.enableDescription') }}</p>
           </div>
           <ToggleSwitch
             :model-value="settings.enabled"
             :disabled="savingSettings"
+            class="self-start md:self-auto"
             data-testid="ereader-enabled-toggle"
             @update:model-value="handleToggleEnabled"
           />
         </div>
 
-        <div class="flex flex-col gap-2 border-t border-border pt-4 sm:flex-row sm:items-center sm:justify-between">
-          <div class="space-y-0.5">
-            <label for="ereader-session-days" class="text-sm font-medium text-foreground">
-              {{ t('settings.ereader.sessionDaysTitle') }}
-            </label>
-            <p class="text-xs text-muted-foreground">{{ t('settings.ereader.sessionDaysDescription') }}</p>
+        <div v-if="settings.enabled" class="settings-subgroup">
+          <div class="settings-row">
+            <div class="min-w-0">
+              <label for="ereader-session-days" class="settings-label">{{ t('settings.ereader.sessionDaysTitle') }}</label>
+              <p class="settings-hint settings-prose">{{ t('settings.ereader.sessionDaysDescription') }}</p>
+            </div>
+            <select
+              id="ereader-session-days"
+              :value="settings.sessionDays"
+              :disabled="savingSettings"
+              class="select-field w-full md:w-40 shrink-0"
+              @change="handleSessionDaysChange"
+            >
+              <option v-for="days in EREADER_SESSION_DAYS_OPTIONS" :key="days" :value="days">
+                {{ t('settings.ereader.daysOption', { days }) }}
+              </option>
+            </select>
           </div>
-          <select
-            id="ereader-session-days"
-            :value="settings.sessionDays"
-            :disabled="savingSettings"
-            class="h-9 rounded-md border border-input bg-background px-3 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/50"
-            @change="handleSessionDaysChange"
-          >
-            <option v-for="days in EREADER_SESSION_DAYS_OPTIONS" :key="days" :value="days">
-              {{ t('settings.ereader.daysOption', { days }) }}
-            </option>
-          </select>
         </div>
-      </section>
+      </div>
+    </div>
 
-      <section class="space-y-4 rounded-xl border border-border bg-card p-5">
-        <div class="flex items-center gap-2.5">
-          <BookOpen class="h-5 w-5 text-primary" />
-          <h3 class="text-base font-semibold text-foreground">{{ t('settings.ereader.connectTitle') }}</h3>
-        </div>
-
-        <p v-if="!settings.enabled" class="rounded-lg border border-border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">
+    <div class="mb-6">
+      <p class="settings-group-label">{{ t('settings.ereader.connectTitle') }}</p>
+      <div v-if="!settings.enabled" class="settings-card">
+        <div class="px-4 py-3.5 md:px-5 md:py-4 text-sm text-muted-foreground">
           {{ t('settings.ereader.disabledBanner') }}
-        </p>
-
-        <template v-else>
+        </div>
+      </div>
+      <div v-else class="settings-card">
+        <div class="px-4 py-4 md:px-5">
           <EreaderPairCard @approved="handleDeviceApproved" />
+        </div>
 
-          <div class="grid gap-3 border-t border-border pt-4 sm:grid-cols-2">
-            <div class="space-y-1.5 rounded-lg border border-border bg-muted/30 p-3">
-              <div class="text-xs font-medium text-muted-foreground">{{ t('settings.ereader.portalUrlLabel') }}</div>
-              <div class="flex items-center gap-2">
-                <code class="min-w-0 flex-1 truncate text-xs text-foreground">{{ portalUrl }}</code>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  class="h-7 w-7 shrink-0"
-                  :aria-label="t('settings.ereader.copyPortalUrl')"
-                  @click="handleCopyPortalUrl"
-                >
-                  <Copy class="h-3.5 w-3.5" />
-                </Button>
-              </div>
-            </div>
-
-            <div class="space-y-1.5 rounded-lg border border-border bg-muted/30 p-3">
-              <div class="text-xs font-medium text-muted-foreground">{{ t('settings.ereader.pairUrlLabel') }}</div>
-              <div class="flex items-center gap-2">
-                <code class="min-w-0 flex-1 truncate text-xs text-foreground">{{ pairUrl }}</code>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  class="h-7 w-7 shrink-0"
-                  :aria-label="t('settings.ereader.copyPairUrl')"
-                  @click="handleCopyPairUrl"
-                >
-                  <Copy class="h-3.5 w-3.5" />
-                </Button>
-              </div>
-            </div>
+        <div class="flex flex-col gap-2 bg-card px-4 py-3 md:flex-row md:items-center md:px-5">
+          <div class="flex items-center gap-2 text-xs font-medium text-muted-foreground md:w-48 shrink-0">
+            <BookOpen :size="14" class="shrink-0" />
+            <span>{{ t('settings.ereader.portalUrlLabel') }}</span>
           </div>
+          <input :value="portalUrl" readonly class="min-w-0 flex-1 truncate bg-transparent text-sm text-foreground outline-none select-all" />
+          <Button
+            variant="outline"
+            size="sm"
+            class="w-full shrink-0 md:w-auto"
+            :aria-label="t('settings.ereader.copyPortalUrl')"
+            @click="handleCopyPortalUrl"
+          >
+            <Copy :size="12" />
+            {{ t('settings.reader.opds.copy') }}
+          </Button>
+        </div>
 
-          <ol class="list-decimal space-y-1.5 pl-5 text-sm text-muted-foreground">
+        <div class="flex flex-col gap-2 bg-card px-4 py-3 md:flex-row md:items-center md:px-5">
+          <div class="flex items-center gap-2 text-xs font-medium text-muted-foreground md:w-48 shrink-0">
+            <Link2 :size="14" class="shrink-0" />
+            <span>{{ t('settings.ereader.pairUrlLabel') }}</span>
+          </div>
+          <input :value="pairUrl" readonly class="min-w-0 flex-1 truncate bg-transparent text-sm text-foreground outline-none select-all" />
+          <Button
+            variant="outline"
+            size="sm"
+            class="w-full shrink-0 md:w-auto"
+            :aria-label="t('settings.ereader.copyPairUrl')"
+            @click="handleCopyPairUrl"
+          >
+            <Copy :size="12" />
+            {{ t('settings.reader.opds.copy') }}
+          </Button>
+        </div>
+
+        <div class="bg-card px-4 py-3.5 md:px-5">
+          <ol class="list-decimal space-y-1 pl-5 text-xs text-muted-foreground settings-prose">
             <li>{{ t('settings.ereader.step1') }}</li>
             <li>{{ t('settings.ereader.step2') }}</li>
             <li>{{ t('settings.ereader.step3') }}</li>
           </ol>
-        </template>
-      </section>
-
-      <section class="space-y-4 rounded-xl border border-border bg-card p-5">
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 class="text-base font-semibold text-foreground">{{ t('settings.ereader.devicesTitle') }}</h3>
-            <p class="text-sm text-muted-foreground">{{ t('settings.ereader.devicesDescription') }}</p>
-          </div>
-
-          <div v-if="canManageUsers" class="inline-flex rounded-lg border border-border bg-muted/40 p-0.5 text-xs">
-            <button
-              type="button"
-              class="rounded-md px-3 py-1.5 font-medium transition-colors"
-              :class="deviceScope === 'mine' ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'"
-              @click="handleShowMyDevices"
-            >
-              {{ t('settings.ereader.myDevices') }}
-            </button>
-            <button
-              type="button"
-              class="rounded-md px-3 py-1.5 font-medium transition-colors"
-              :class="deviceScope === 'all' ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'"
-              @click="handleShowAllDevices"
-            >
-              {{ t('settings.ereader.allUsersDevices') }}
-            </button>
-          </div>
         </div>
+      </div>
+    </div>
 
-        <div v-if="devices.length === 0" class="rounded-lg border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
-          {{ t('settings.ereader.noDevices') }}
+    <div class="mb-6">
+      <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <p class="settings-group-label mb-0">{{ t('settings.ereader.devicesTitle') }}</p>
+        <div v-if="canManageUsers" class="inline-flex rounded-md border border-border bg-muted/40 p-0.5 text-xs">
+          <button
+            type="button"
+            class="rounded-sm px-2.5 py-1 font-medium transition-colors"
+            :class="deviceScope === 'mine' ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'"
+            @click="handleShowMyDevices"
+          >
+            {{ t('settings.ereader.myDevices') }}
+          </button>
+          <button
+            type="button"
+            class="rounded-sm px-2.5 py-1 font-medium transition-colors"
+            :class="deviceScope === 'all' ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'"
+            @click="handleShowAllDevices"
+          >
+            {{ t('settings.ereader.allUsersDevices') }}
+          </button>
         </div>
+      </div>
 
-        <ul v-else class="divide-y divide-border rounded-lg border border-border">
-          <li v-for="device in devices" :key="device.id" class="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
-            <div class="flex items-start gap-3">
-              <Tablet class="mt-0.5 h-5 w-5 shrink-0 text-muted-foreground" />
-              <div class="space-y-0.5">
-                <div class="flex flex-wrap items-center gap-2">
-                  <span class="font-medium text-foreground">{{ device.name }}</span>
-                  <span v-if="device.username" class="rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
-                    {{ device.username }}
-                  </span>
-                </div>
-                <div class="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
-                  <span>{{ t('settings.ereader.pairedAt', { date: formatDate(device.createdAt) }) }}</span>
-                  <span>{{ t('settings.ereader.lastUsedAt', { date: formatDate(device.lastUsedAt) }) }}</span>
-                  <span>{{ t('settings.ereader.expiresAt', { date: formatDate(device.expiresAt) }) }}</span>
-                </div>
+      <div v-if="devices.length === 0" class="settings-empty-state">
+        <p class="text-sm text-muted-foreground">{{ t('settings.ereader.noDevices') }}</p>
+        <p class="settings-hint mt-1">{{ t('settings.ereader.devicesDescription') }}</p>
+      </div>
+
+      <div v-else class="settings-card">
+        <div v-for="device in devices" :key="device.id" class="settings-row">
+          <div class="flex min-w-0 items-start gap-3">
+            <Tablet :size="16" class="mt-0.5 shrink-0 text-muted-foreground" />
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-2">
+                <p class="settings-label truncate">{{ device.name }}</p>
+                <span v-if="device.username" class="settings-state-pill">
+                  {{ device.username }}
+                </span>
               </div>
+              <p class="settings-hint">
+                {{ t('settings.ereader.pairedAt', { date: formatShortDate(device.createdAt) }) }}
+                &middot;
+                {{ t('settings.ereader.lastUsedAt', { date: formatShortDate(device.lastUsedAt) }) }}
+                &middot;
+                {{ t('settings.ereader.expiresAt', { date: formatShortDate(device.expiresAt) }) }}
+              </p>
             </div>
+          </div>
 
-            <Button
-              variant="outline"
-              size="sm"
-              class="shrink-0 text-destructive hover:text-destructive"
-              :disabled="revokingDeviceId === device.id"
-              @click="handleRevokeDevice(device)"
-            >
-              <Trash2 class="mr-1.5 h-3.5 w-3.5" />
-              {{ t('settings.ereader.revokeButton') }}
-            </Button>
-          </li>
-        </ul>
-      </section>
-    </template>
-  </div>
+          <Button
+            variant="outline"
+            size="sm"
+            class="w-full shrink-0 text-destructive hover:text-destructive md:w-auto"
+            :disabled="revokingDeviceId === device.id"
+            @click="handleRevokeDevice(device)"
+          >
+            <Trash2 :size="13" />
+            {{ t('settings.ereader.revokeButton') }}
+          </Button>
+        </div>
+      </div>
+    </div>
+  </template>
 </template>

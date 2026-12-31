@@ -134,52 +134,50 @@ function handleManageDevices() {
 
 <template>
   <div v-if="outcome === 'approved'" class="space-y-4">
-    <div class="flex flex-col items-center gap-3 rounded-lg border border-border bg-muted/30 p-5 text-center">
-      <CheckCircle2 class="h-9 w-9 text-primary" />
-      <h4 class="text-base font-semibold text-foreground">{{ t('ereader.pair.approvedHeading') }}</h4>
-      <p class="text-sm text-muted-foreground">
+    <div class="flex flex-col items-center gap-2.5 rounded-lg border border-border bg-muted/30 p-5 text-center">
+      <CheckCircle2 :size="32" class="text-primary" />
+      <p class="settings-label">{{ t('ereader.pair.approvedHeading') }}</p>
+      <p class="settings-hint settings-prose">
         {{ t('ereader.pair.approvedBody', { device: approvedDeviceName }) }}
       </p>
     </div>
     <div class="flex flex-col gap-2 sm:flex-row">
-      <Button v-if="showManageLink" class="flex-1" @click="handleManageDevices">
+      <Button v-if="showManageLink" size="sm" class="flex-1" @click="handleManageDevices">
         {{ t('ereader.pair.manageDevices') }}
       </Button>
-      <Button variant="outline" class="flex-1" @click="handleReset">
+      <Button variant="outline" size="sm" class="flex-1" @click="handleReset">
         {{ t('ereader.pair.pairAnother') }}
       </Button>
     </div>
   </div>
 
   <div v-else-if="outcome === 'denied'" class="space-y-4">
-    <div class="flex flex-col items-center gap-3 rounded-lg border border-border bg-muted/30 p-5 text-center">
-      <XCircle class="h-9 w-9 text-muted-foreground" />
-      <h4 class="text-base font-semibold text-foreground">{{ t('ereader.pair.deniedHeading') }}</h4>
-      <p class="text-sm text-muted-foreground">{{ t('ereader.pair.deniedBody') }}</p>
+    <div class="flex flex-col items-center gap-2.5 rounded-lg border border-border bg-muted/30 p-5 text-center">
+      <XCircle :size="32" class="text-muted-foreground" />
+      <p class="settings-label">{{ t('ereader.pair.deniedHeading') }}</p>
+      <p class="settings-hint settings-prose">{{ t('ereader.pair.deniedBody') }}</p>
     </div>
-    <Button variant="outline" class="w-full" @click="handleReset">
+    <Button variant="outline" size="sm" class="w-full" @click="handleReset">
       {{ t('ereader.pair.enterAnotherCode') }}
     </Button>
   </div>
 
   <div v-else-if="lookupResult" class="space-y-4">
-    <div class="rounded-lg border border-border bg-muted/30 p-4">
+    <div class="rounded-lg border border-border bg-muted/30 px-4 py-3">
       <div class="flex items-center justify-between gap-2">
-        <span class="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-          {{ t('ereader.pair.codeLabel') }}
-        </span>
-        <span class="font-mono text-lg font-semibold tracking-wider text-foreground">
+        <span class="settings-group-label mb-0">{{ t('ereader.pair.codeLabel') }}</span>
+        <span class="font-mono text-base font-semibold tracking-wider text-foreground">
           {{ lookupResult.code }}
         </span>
       </div>
-      <div v-if="lookupResult.userAgentHint" class="mt-2 flex items-center gap-2 text-sm text-muted-foreground">
-        <Tablet class="h-4 w-4 shrink-0" />
+      <div v-if="lookupResult.userAgentHint" class="mt-1.5 flex items-center gap-2 text-xs text-muted-foreground">
+        <Tablet :size="14" class="shrink-0" />
         <span>{{ lookupResult.userAgentHint }}</span>
       </div>
     </div>
 
-    <div class="space-y-2">
-      <label for="ereader-device-name" class="block text-sm font-medium text-foreground">
+    <div>
+      <label for="ereader-device-name" class="settings-label mb-1.5 block">
         {{ t('ereader.pair.deviceNameLabel') }}
       </label>
       <input
@@ -187,21 +185,21 @@ function handleManageDevices() {
         v-model="deviceName"
         type="text"
         maxlength="100"
-        class="w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/50"
+        class="input-field w-full"
         :placeholder="t('ereader.pair.deviceNamePlaceholder')"
       />
-      <p class="text-xs text-muted-foreground">{{ t('ereader.pair.approvalNotice') }}</p>
+      <p class="settings-hint settings-prose mt-1.5">{{ t('ereader.pair.approvalNotice') }}</p>
     </div>
 
-    <p v-if="errorMessage" role="alert" class="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+    <p v-if="errorMessage" role="alert" class="settings-error-state">
       {{ errorMessage }}
     </p>
 
     <div class="flex flex-col gap-2 sm:flex-row">
-      <Button class="flex-1" :disabled="submittingDecision" @click="handleApprove">
+      <Button size="sm" class="flex-1" :disabled="submittingDecision" @click="handleApprove">
         {{ t('ereader.pair.approveButton') }}
       </Button>
-      <Button variant="outline" class="flex-1" :disabled="submittingDecision" @click="handleDeny">
+      <Button variant="outline" size="sm" class="flex-1" :disabled="submittingDecision" @click="handleDeny">
         {{ t('ereader.pair.denyButton') }}
       </Button>
     </div>
@@ -211,9 +209,9 @@ function handleManageDevices() {
     </button>
   </div>
 
-  <form v-else class="space-y-4" @submit.prevent="handleLookup">
-    <div class="space-y-2">
-      <label for="ereader-code-input" class="block text-sm font-medium text-foreground">
+  <form v-else class="space-y-3" @submit.prevent="handleLookup">
+    <div>
+      <label for="ereader-code-input" class="settings-label mb-1.5 block">
         {{ t('ereader.pair.codeLabel') }}
       </label>
       <div class="flex flex-col gap-2 sm:flex-row">
@@ -225,17 +223,17 @@ function handleManageDevices() {
           autocapitalize="characters"
           spellcheck="false"
           maxlength="16"
-          class="flex-1 rounded-md border border-input bg-background px-4 py-2.5 text-center font-mono text-xl font-semibold uppercase tracking-[0.2em] text-foreground placeholder:text-muted-foreground/50 focus:outline-none focus:ring-2 focus:ring-primary/50"
+          class="input-field h-10 flex-1 text-center font-mono text-base font-semibold uppercase tracking-[0.2em]"
           placeholder="XXXX-XXXX"
         />
-        <Button type="submit" class="sm:min-w-28" :disabled="!canLookup">
+        <Button type="submit" size="sm" class="h-10 sm:min-w-28" :disabled="!canLookup">
           {{ lookingUp ? t('ereader.pair.checking') : t('ereader.pair.continueButton') }}
         </Button>
       </div>
-      <p class="text-xs text-muted-foreground">{{ t('ereader.pair.codeHelp') }}</p>
+      <p class="settings-hint mt-1.5">{{ t('ereader.pair.codeHelp') }}</p>
     </div>
 
-    <p v-if="errorMessage" role="alert" class="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+    <p v-if="errorMessage" role="alert" class="settings-error-state">
       {{ errorMessage }}
     </p>
   </form>

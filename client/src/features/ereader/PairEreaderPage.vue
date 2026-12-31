@@ -39,40 +39,44 @@ function handleGoToSettings() {
 </script>
 
 <template>
-  <div class="mx-auto flex w-full max-w-lg flex-col gap-6 px-4 py-8 sm:py-12">
-    <div class="rounded-xl border border-border bg-card p-6 shadow-sm sm:p-8">
-      <div class="mb-6 flex items-center gap-3">
-        <div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-          <BookOpen class="h-6 w-6" />
-        </div>
-        <div>
-          <h1 class="text-xl font-semibold text-foreground">{{ t('ereader.pair.title') }}</h1>
-          <p class="text-sm text-muted-foreground">{{ t('ereader.pair.subtitle') }}</p>
-        </div>
+  <div class="mx-auto flex w-full max-w-lg flex-col gap-5 px-4 py-8 sm:py-12">
+    <div class="flex items-start gap-3">
+      <div class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+        <BookOpen :size="20" />
       </div>
-
-      <div v-if="loadingSettings" class="py-8 text-center text-sm text-muted-foreground">
-        {{ t('common.loading') }}
+      <div>
+        <h1 class="settings-heading">{{ t('ereader.pair.title') }}</h1>
+        <p class="settings-subtitle">{{ t('ereader.pair.subtitle') }}</p>
       </div>
+    </div>
 
-      <p v-else-if="loadError" role="alert" class="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
-        {{ loadError }}
-      </p>
+    <div v-if="loadingSettings" class="settings-loading-state">
+      {{ t('common.loading') }}
+    </div>
 
-      <div v-else-if="settings && !settings.enabled" class="space-y-4">
-        <div class="flex items-start gap-3 rounded-lg border border-border bg-muted/40 p-4 text-sm text-foreground">
-          <ShieldAlert class="mt-0.5 h-5 w-5 shrink-0 text-muted-foreground" />
+    <p v-else-if="loadError" role="alert" class="settings-error-state">
+      {{ loadError }}
+    </p>
+
+    <div v-else-if="settings && !settings.enabled" class="settings-card">
+      <div class="space-y-4 px-4 py-4 md:px-5">
+        <div class="flex items-start gap-3 text-sm text-foreground">
+          <ShieldAlert :size="18" class="mt-0.5 shrink-0 text-muted-foreground" />
           <div class="space-y-1">
-            <p class="font-medium">{{ t('ereader.pair.disabledTitle') }}</p>
-            <p class="text-muted-foreground">{{ t('ereader.pair.disabledDescription') }}</p>
+            <p class="settings-label">{{ t('ereader.pair.disabledTitle') }}</p>
+            <p class="settings-hint settings-prose">{{ t('ereader.pair.disabledDescription') }}</p>
           </div>
         </div>
-        <Button v-if="canManageSettings" variant="outline" class="w-full" @click="handleGoToSettings">
+        <Button v-if="canManageSettings" variant="outline" size="sm" class="w-full" @click="handleGoToSettings">
           {{ t('ereader.pair.openSettings') }}
         </Button>
       </div>
+    </div>
 
-      <EreaderPairCard v-else :show-manage-link="true" @manage-devices="handleGoToSettings" />
+    <div v-else class="settings-card">
+      <div class="px-4 py-4 md:px-5">
+        <EreaderPairCard :show-manage-link="true" @manage-devices="handleGoToSettings" />
+      </div>
     </div>
   </div>
 </template>

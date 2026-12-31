@@ -71,7 +71,8 @@ describe('EreaderSettings.vue', () => {
     expect(wrapper.find('[data-testid="ereader-enabled-toggle"]').exists()).toBe(false)
     expect(wrapper.find('#ereader-code-input').exists()).toBe(true)
     expect(wrapper.text()).toContain('Kindle Paperwhite')
-    expect(wrapper.text()).toContain('https://books.example.com/ereader')
+    const readonlyValues = wrapper.findAll('input[readonly]').map((input) => (input.element as HTMLInputElement).value)
+    expect(readonlyValues).toContain('https://books.example.com/ereader')
   })
 
   it('allows administrators to toggle the portal on and revoke paired devices', async () => {
