@@ -177,7 +177,12 @@ This document is the source of truth for every intentional deviation from upstre
   - `.github/workflows/e2e-runner.yml`
 - Removed the scheduled nightly `cron` trigger from `.github/workflows/ci.yml`, keeping `push` (`main`), `pull_request` (`main`), and `workflow_dispatch` triggers.
 - Removed upstream `BO-<issue-number>-<description>` branch naming, GitHub issue existence, and mandatory closing-keyword issue reference checks from `pr-conventions` in `.github/workflows/ci.yml` (fork issues are disabled), while preserving localization policy checks, commitlint, linting, type checking, tests, builds, and quality gates.
+- Updated `client/scripts/locale-configuration.mjs` so `assertCrowdinTargetConfiguration()` skips only workflow `add-paths` validation when the default `.github/workflows/crowdin-translations.yml` file is absent (`ENOENT`), while preserving all other locale validation (`crowdin.yml` and `scripts/classify-crowdin-pr.sh`), continuing to validate the workflow if present, and never suppressing unrelated filesystem errors.
 - Application localization, translations, and locale catalogs are completely untouched.
+
+**Regression tests:**
+
+- `client/scripts/sync-crowdin-translations.spec.mjs`: verifies `assertCrowdinTargetConfiguration()` passes when the default Crowdin workflow is absent, validates workflow `add-paths` and rejects drift when a workflow file exists, and propagates filesystem errors (`ENOENT` for explicit custom paths, `EISDIR` for unreadable targets).
 
 **Upstream merge policy:**
 

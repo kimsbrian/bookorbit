@@ -386,6 +386,39 @@ describe('Crowdin translation synchronization', () => {
     }
   })
 
+  it('validates the Crowdin workflow file when it exists and rejects drift', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'bookorbit-crowdin-workflow-'))
+    temporaryDirectories.push(directory)
+    const validWorkflowPath = path.join(directory, 'valid-workflow.yml')
+    const targetPaths = TARGET_CATALOGS.map(({ locale }) => `client/src/locales/${locale}.json`)
+    await writeFile(validWorkflowPath, `        add-paths: |\n${targetPaths.map((entry) => `          ${entry}`).join('\n')}\n`)
+    await expect(assertCrowdinTargetConfiguration({ workflowPath: validWorkflowPath })).resolves.toBeUndefined()
+
+    const driftedWorkflowPath = path.join(directory, 'drifted-workflow.yml')
+    await writeFile(
+      driftedWorkflowPath,
+      `        add-paths: |\n${targetPaths
+        .slice(1)
+        .map((entry) => `          ${entry}`)
+        .join('\n')}\n`,
+    )
+    await expect(assertCrowdinTargetConfiguration({ workflowPath: driftedWorkflowPath })).rejects.toThrow(
+      'Crowdin workflow add-paths must match the supported target locales',
+    )
+  })
+
+  it('does not suppress filesystem errors for an explicit workflow path or unreadable workflow target', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'bookorbit-crowdin-workflow-err-'))
+    temporaryDirectories.push(directory)
+
+    await expect(assertCrowdinTargetConfiguration({ workflowPath: path.join(directory, 'missing.yml') })).rejects.toMatchObject({
+      code: 'ENOENT',
+    })
+    await expect(assertCrowdinTargetConfiguration({ workflowPath: directory })).rejects.toMatchObject({
+      code: 'EISDIR',
+    })
+  })
+
   it('synchronizes catalogs with at most four concurrent language downloads', async () => {
     const targetCatalogs = TARGET_CATALOGS.slice(0, 6)
     const catalogDirectory = await createCatalogFixture(targetCatalogs)
