@@ -3,12 +3,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import EreaderSettings from '@/features/settings/EreaderSettings.vue'
 
-const apiMock = vi.fn()
-const pushMock = vi.fn()
+const apiMock = vi.fn<(url: string, options?: { method?: string; body?: string }) => Promise<{ ok: boolean; json: () => Promise<unknown> }>>()
+const pushMock = vi.fn<(...args: unknown[]) => void>()
 const permissionsSet = new Set<string>()
 
 vi.mock('@/lib/api', () => ({
-  api: (...args: unknown[]) => apiMock(...args),
+  api: (url: string, options?: { method?: string; body?: string }) => apiMock(url, options),
 }))
 
 vi.mock('vue-router', () => ({
@@ -22,7 +22,7 @@ vi.mock('@/features/auth/composables/usePermissions', () => ({
 }))
 
 vi.mock('vue-sonner', () => ({
-  toast: { success: vi.fn(), error: vi.fn() },
+  toast: { success: vi.fn<(...args: unknown[]) => void>(), error: vi.fn<(...args: unknown[]) => void>() },
 }))
 
 function jsonResponse(body: unknown, ok = true) {
