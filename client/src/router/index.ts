@@ -157,6 +157,12 @@ export const routes: RouteRecordRaw[] = [
         meta: { titleRow: true, title: () => t('titles.dashboard') },
       },
       {
+        path: '/pair',
+        name: 'ereader-pair',
+        component: () => import('@/features/ereader/PairEreaderPage.vue'),
+        meta: { title: () => t('titles.ereaderPair') },
+      },
+      {
         path: '/settings',
         meta: { titleRow: true },
         component: () => import('@/views/SettingsView.vue'),
@@ -423,6 +429,12 @@ export const routes: RouteRecordRaw[] = [
             name: 'settings-opds',
             component: () => import('@/features/settings/OpdsSettings.vue'),
             meta: { title: () => t('titles.opds') },
+          },
+          {
+            path: 'ereader',
+            name: 'settings-ereader',
+            component: () => import('@/features/settings/EreaderSettings.vue'),
+            meta: { maxWidth: 'max-w-4xl', title: () => t('titles.ereaderPortal') },
           },
           {
             path: 'email',

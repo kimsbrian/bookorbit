@@ -78,6 +78,7 @@ export const loggerConfig: Params = {
         'req.body.clientSecret',
         'req.body.codeVerifier',
         'req.body.refreshToken',
+        'req.body._csrf',
         'res.headers.location',
         'res.headers["set-cookie"]',
       ],
