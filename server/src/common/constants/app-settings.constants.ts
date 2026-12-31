@@ -20,6 +20,7 @@ export const APP_SETTING_KEYS = {
   AUTHORS_ENRICHMENT_PAUSED: 'authors_enrichment_paused',
   AUTHORS_METADATA_PREFERENCES: 'authors_metadata_preferences',
   OIDC_CONFIG: 'oidc_config',
+  OIDC_MOBILE_CALLBACK_RELAY_PROVIDERS: 'oidc_mobile_callback_relay_providers',
   INVITATION_LIFETIME_MINUTES: 'invitation_lifetime_minutes',
   STARTING_PERMISSIONS: 'admin_starting_permissions',
   DEFAULT_LIBRARY_ACCESS: 'default_library_access',

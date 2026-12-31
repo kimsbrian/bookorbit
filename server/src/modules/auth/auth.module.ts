@@ -25,6 +25,9 @@ import { OidcCleanupJob } from './oidc/oidc-cleanup.job';
 import { OidcCleanupService } from './oidc/oidc-cleanup.service';
 import { OidcDiscoveryService } from './oidc/oidc-discovery.service';
 import { OidcGroupMappingService } from './oidc/oidc-group-mapping.service';
+import { OidcRelayController } from './oidc/oidc-relay.controller';
+import { OidcRelayRepository } from './oidc/oidc-relay.repository';
+import { OidcRelayService } from './oidc/oidc-relay.service';
 import { OidcService } from './oidc/oidc.service';
 import { OidcSessionRepository } from './oidc/oidc-session.repository';
 import { OidcStateService } from './oidc/oidc-state.service';
@@ -53,7 +56,7 @@ import { OidcTokenValidatorService } from './oidc/oidc-token-validator.service';
     EmailModule,
     ApiKeyModule,
   ],
-  controllers: [AuthController],
+  controllers: [AuthController, OidcRelayController],
   providers: [
     AuthService,
     AuthenticatorService,
@@ -64,6 +67,8 @@ import { OidcTokenValidatorService } from './oidc/oidc-token-validator.service';
     MagicLinkService,
     MagicLinkTurnstileService,
     OidcService,
+    OidcRelayRepository,
+    OidcRelayService,
     OidcStateService,
     OidcDiscoveryService,
     OidcTokenClientService,

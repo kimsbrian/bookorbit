@@ -134,6 +134,7 @@ export interface OidcProviderConfig {
   iconUrl?: string | null;
   claimMapping: OidcClaimMapping;
   autoProvision: OidcAutoProvision;
+  mobileCallbackRelay?: boolean;
   displayOrder: number;
 }
 

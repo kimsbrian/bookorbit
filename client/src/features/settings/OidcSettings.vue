@@ -53,6 +53,7 @@ interface ProviderDetail {
     allowLocalLinking: boolean
     defaultPermissionNames: string[]
   }
+  mobileCallbackRelay: boolean
   displayOrder: number
 }
 
@@ -124,11 +125,14 @@ const emptyForm = (): ProviderDetail => ({
     allowLocalLinking: false,
     defaultPermissionNames: [],
   },
+  mobileCallbackRelay: false,
   displayOrder: 0,
 })
 
 const form = reactive<ProviderDetail>(emptyForm())
 const defaultPermissionSet = computed(() => new Set(form.autoProvision.defaultPermissionNames))
+const webCallbackUri = computed(() => `${window.location.origin}/oauth2-callback`)
+const mobileRelayCallbackUri = computed(() => `${window.location.origin}/api/v1/auth/oidc/relay/callback`)
 
 onMounted(async () => {
   const stored = sessionStorage.getItem('oidc_preview_claims')
@@ -186,6 +190,7 @@ async function startEdit(slug: string) {
     if (!providerRes.ok) throw new Error(t('settings.oidc.errors.loadProvider'))
     const data = await providerRes.json()
     Object.assign(form, data)
+    form.mobileCallbackRelay = Boolean(data.mobileCallbackRelay)
     form.clientSecret = ''
     if (mappingsRes.ok) groupMappings.value = await mappingsRes.json()
     viewMode.value = 'edit'
@@ -221,6 +226,7 @@ async function saveProvider() {
           iconUrl: form.iconUrl || null,
           claimMapping: form.claimMapping,
           autoProvision: form.autoProvision,
+          mobileCallbackRelay: form.mobileCallbackRelay,
         }),
       })
       if (!res.ok) {
@@ -239,6 +245,7 @@ async function saveProvider() {
         iconUrl: form.iconUrl || null,
         claimMapping: form.claimMapping,
         autoProvision: form.autoProvision,
+        mobileCallbackRelay: form.mobileCallbackRelay,
       }
       if (form.clientSecret) body.clientSecret = form.clientSecret
 
@@ -657,6 +664,28 @@ async function deleteGroupMapping(id: number) {
               {{ t('settings.oidc.form.scopes') }}
             </p>
             <input v-model="form.scopes" type="text" class="input-field w-full md:w-72" />
+          </div>
+          <div class="flex flex-col gap-3 px-4 py-3.5 bg-card md:flex-row md:items-center md:justify-between md:px-5 md:py-4">
+            <div class="min-w-0">
+              <p class="settings-label">
+                {{ t('settings.oidc.form.mobileCallbackRelay') }}
+              </p>
+              <p class="settings-hint">
+                {{ t('settings.oidc.form.mobileCallbackRelayHint') }}
+              </p>
+            </div>
+            <ToggleSwitch v-model="form.mobileCallbackRelay" class="self-start md:self-auto" />
+          </div>
+          <div v-if="form.mobileCallbackRelay" class="px-4 py-3.5 bg-card md:px-5 md:py-4">
+            <p class="settings-label mb-1">
+              {{ t('settings.oidc.form.mobileRelayCallbackUri') }}
+            </p>
+            <code class="block rounded-md border border-border bg-muted/40 px-3 py-2 font-mono text-xs text-foreground break-all select-all">{{
+              mobileRelayCallbackUri
+            }}</code>
+            <p class="settings-hint mt-1.5">
+              {{ t('settings.oidc.form.mobileRelayCallbackUriHint', { webCallbackUri }) }}
+            </p>
           </div>
         </div>
       </div>
