@@ -46,13 +46,13 @@ This document is the source of truth for every intentional deviation from upstre
 - When `DISABLE_LOCAL_AUTH=false`, existing password invitation behavior is preserved unchanged.
 - In the admin UI:
   - `UsersPage.vue` keeps the "Create user" action in both local-auth and SSO-only modes.
-  - `UserFormDrawer.vue` defaults to normal user creation while keeping the optional shared-account checkbox available to superusers only (matching `POST /api/v1/users/shared`).
+  - `UserFormDrawer.vue` defaults to normal user creation while keeping the optional shared-account checkbox available to superusers only (matching `POST /api/v1/users/shared`), and displays "Single sign-on" for all non-shared accounts ("Magic link" for shared accounts) when `passwordLoginEnabled` is `false`.
   - `useUserForm.ts` handles create responses without `resetUrl` / `resetLinkExpiresAt` cleanly without opening the password-reset modal.
 
 **Regression tests:**
 
 - `server/src/modules/user/user.service.test.ts`: verifies `createUser` in both local-auth-enabled and SSO-only modes.
-- `client/src/features/admin/__tests__/UserFormDrawer.spec.ts`: verifies default normal user creation without reset link and optional shared account creation when `passwordLoginEnabled` is `false`.
+- `client/src/features/admin/__tests__/UserFormDrawer.spec.ts`: verifies default normal user creation without reset link, optional shared account creation for superusers only, and sign-in method display labels across provisioning methods in both local-auth and SSO-only modes.
 - `client/src/features/admin/__tests__/UsersPage.spec.ts`: verifies "Create user" action is shown for both `passwordLoginEnabled: true` and `false`.
 
 **Upstream retirement criteria:**

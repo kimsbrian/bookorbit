@@ -428,6 +428,25 @@ describe('UserFormDrawer saving', () => {
     expect(wrapper.find('input[type="checkbox"]').exists()).toBe(false)
   })
 
+  it.each([
+    { passwordLoginEnabled: false, provisioningMethod: 'local' as const, expected: 'Single sign-on' },
+    { passwordLoginEnabled: false, provisioningMethod: 'manual' as const, expected: 'Single sign-on' },
+    { passwordLoginEnabled: false, provisioningMethod: 'oidc' as const, expected: 'Single sign-on' },
+    { passwordLoginEnabled: false, provisioningMethod: 'shared' as const, expected: 'Magic link' },
+    { passwordLoginEnabled: true, provisioningMethod: 'local' as const, expected: 'Password' },
+    { passwordLoginEnabled: true, provisioningMethod: 'oidc' as const, expected: 'Single sign-on' },
+    { passwordLoginEnabled: true, provisioningMethod: 'shared' as const, expected: 'Magic link' },
+  ])(
+    'displays $expected as the sign-in method for $provisioningMethod when passwordLoginEnabled is $passwordLoginEnabled',
+    async ({ passwordLoginEnabled, provisioningMethod, expected }) => {
+      const wrapper = await mountDrawer({
+        user: { ...USER, provisioningMethod },
+        passwordLoginEnabled,
+      })
+      expect(wrapper.text()).toContain(expected)
+    },
+  )
+
   it('asks the page to delete rather than confirming inside the editor', async () => {
     const wrapper = await mountDrawer({ canDelete: true })
     const remove = wrapper.findAll('button').find((button) => button.text() === 'Delete')
