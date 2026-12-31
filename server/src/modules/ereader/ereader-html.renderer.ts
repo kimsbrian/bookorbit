@@ -80,33 +80,36 @@ h1{margin:0;font-size:24px;line-height:1.25}
 h2{margin:0 0 8px 0;font-size:20px;line-height:1.3}
 p{margin:0 0 12px 0}
 .muted{color:#333;font-size:15px}
-.code-box{border:3px solid #000;padding:18px 12px;margin:16px 0;text-align:center;font-family:"Courier New",Courier,monospace;font-size:34px;font-weight:700;letter-spacing:4px;background:#fff;color:#000}
+.code-box{border:3px solid #000;padding:20px 14px;margin:20px 0;text-align:center;font-family:"Courier New",Courier,monospace;font-size:32px;font-weight:700;letter-spacing:3px;background:#fff;color:#000}
 .banner{border:2px solid #000;padding:12px 14px;margin:0 0 16px 0;font-weight:700}
 .btn{display:inline-block;min-height:44px;padding:10px 18px;border:2px solid #000;background:#000;color:#fff;font-family:inherit;font-size:16px;font-weight:700;text-decoration:none;cursor:pointer;line-height:1.25}
 .btn-secondary{background:#fff;color:#000}
 .btn-sm{min-height:40px;padding:8px 14px;font-size:15px}
 .inline-form{display:inline;margin:0}
 .actions{margin:16px 0}
-.actions .btn,.actions form{margin-right:8px;margin-bottom:8px}
+.actions .btn,.actions form{margin-right:8px;margin-bottom:10px}
+.pair-actions{margin:20px 0}
+.pair-actions form{display:block;margin:0 0 12px 0}
+.pair-actions .btn{display:block;width:100%;min-height:50px;padding:14px 18px;font-size:17px;text-align:center}
 .nav-row{margin:0 0 12px 0;padding-bottom:8px;border-bottom:1px solid #000}
-.chip{display:inline-block;min-height:40px;padding:8px 12px;margin:0 6px 6px 0;border:2px solid #000;color:#000;background:#fff;text-decoration:none;font-size:15px;font-weight:700}
+.chip{display:inline-block;min-height:40px;padding:8px 12px;margin:0 6px 8px 0;border:2px solid #000;color:#000;background:#fff;text-decoration:none;font-size:15px;font-weight:700}
 .chip-active{background:#000;color:#fff}
 .search-form{margin:0 0 14px 0}
 .search-input{width:100%;max-width:420px;min-height:44px;padding:8px 12px;border:2px solid #000;background:#fff;color:#000;font-family:inherit;font-size:17px;margin-right:8px;margin-bottom:8px}
 .sort-row{margin:0 0 14px 0;font-size:15px}
-.sort-link{display:inline-block;padding:6px 10px;margin-right:6px;border:1px solid #000;color:#000;text-decoration:none}
+.sort-link{display:inline-block;min-height:38px;padding:8px 12px;margin:0 8px 8px 0;border:1px solid #000;color:#000;text-decoration:none}
 .sort-active{background:#000;color:#fff;font-weight:700}
 .book-card{border:2px solid #000;padding:14px;margin-bottom:12px}
 .book-title{font-size:19px;font-weight:700;margin:0 0 4px 0}
 .book-title a{color:#000;text-decoration:underline}
 .book-meta{margin:0 0 10px 0;color:#222;font-size:15px}
-.book-links a{margin-right:8px;margin-bottom:6px}
+.book-links a{margin-right:8px;margin-bottom:8px}
 .pager{border-top:2px solid #000;padding-top:14px;margin-top:16px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px}
 .detail-meta{border-top:1px solid #000;border-bottom:1px solid #000;padding:10px 0;margin:12px 0}
 .desc{white-space:pre-line;margin:14px 0}
 .url-line{font-family:"Courier New",Courier,monospace;font-size:18px;font-weight:700;word-break:break-all}
-ol{padding-left:22px;margin:0 0 16px 0}
-li{margin-bottom:8px}
+ol{padding-left:24px;margin:0 0 18px 0}
+li{margin-bottom:10px}
 `;
 
 function renderLayout(title: string, body: string): string {
@@ -159,9 +162,11 @@ export function renderPairingPage(model: EreaderPairingPageModel): string {
 ${noticeHtml}${errorHtml}
 <h2>Connect this device to your library</h2>
 <p>No password or browser sign-in is needed on your e-reader. You will get a short pairing code to approve on your phone or computer.</p>
-<form method="POST" action="/ereader/pair/start" class="actions">
-  <button type="submit" class="btn">Get Pairing Code</button>
-</form>`,
+<div class="pair-actions">
+  <form method="POST" action="/ereader/pair/start">
+    <button type="submit" class="btn">Get Pairing Code</button>
+  </form>
+</div>`,
     );
   }
 
@@ -185,12 +190,12 @@ ${noticeHtml}${errorHtml}
   <li>Come back here and tap <strong>${escapeHtml(primaryLabel)}</strong>.</li>
 </ol>
 <p class="muted">${escapeHtml(expiryText)}</p>
-<div class="actions">
-  <form method="POST" action="/ereader/pair/complete" class="inline-form">
+<div class="pair-actions">
+  <form method="POST" action="/ereader/pair/complete">
     <input type="hidden" name="_csrf" value="${escapeHtml(model.pairCsrfToken)}">
     <button type="submit" class="btn">${escapeHtml(primaryLabel)}</button>
   </form>
-  <form method="POST" action="/ereader/pair/cancel" class="inline-form">
+  <form method="POST" action="/ereader/pair/cancel">
     <input type="hidden" name="_csrf" value="${escapeHtml(model.pairCsrfToken)}">
     <button type="submit" class="btn btn-secondary">Get a New Code</button>
   </form>
