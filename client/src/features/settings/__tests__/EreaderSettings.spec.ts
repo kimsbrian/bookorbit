@@ -44,6 +44,7 @@ describe('EreaderSettings.vue', () => {
       if (url === '/api/v1/ereader-portal/settings') {
         return jsonResponse({
           enabled: true,
+          autoRedirect: true,
           sessionDays: 90,
           portalUrl: 'https://books.example.com/ereader',
           pairUrl: 'https://books.example.com/pair',
@@ -75,27 +76,26 @@ describe('EreaderSettings.vue', () => {
     expect(readonlyValues).toContain('https://books.example.com/ereader')
   })
 
-  it('allows administrators to toggle the portal on and revoke paired devices', async () => {
+  it('allows administrators to toggle the portal, toggle auto-redirect, and revoke paired devices', async () => {
     permissionsSet.add('manage_app_settings')
     permissionsSet.add('manage_users')
 
+    let currentSettings = {
+      enabled: false,
+      autoRedirect: true,
+      sessionDays: 90,
+      portalUrl: 'https://books.example.com/ereader',
+      pairUrl: 'https://books.example.com/pair',
+    }
+
     apiMock.mockImplementation((url: string, options?: { method?: string; body?: string }) => {
       if (url === '/api/v1/ereader-portal/settings' && !options?.method) {
-        return jsonResponse({
-          enabled: false,
-          sessionDays: 90,
-          portalUrl: 'https://books.example.com/ereader',
-          pairUrl: 'https://books.example.com/pair',
-        })
+        return jsonResponse(currentSettings)
       }
       if (url === '/api/v1/ereader-portal/settings' && options?.method === 'PATCH') {
         const parsed = JSON.parse(options.body ?? '{}')
-        return jsonResponse({
-          enabled: parsed.enabled ?? true,
-          sessionDays: parsed.sessionDays ?? 90,
-          portalUrl: 'https://books.example.com/ereader',
-          pairUrl: 'https://books.example.com/pair',
-        })
+        currentSettings = { ...currentSettings, ...parsed }
+        return jsonResponse(currentSettings)
       }
       if (url === '/api/v1/ereader-portal/devices') {
         return jsonResponse([
@@ -129,6 +129,17 @@ describe('EreaderSettings.vue', () => {
       expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ enabled: true }) }),
     )
     expect(toggle.attributes('aria-checked')).toBe('true')
+
+    const autoRedirectToggle = wrapper.get('[data-testid="ereader-auto-redirect-toggle"]')
+    expect(autoRedirectToggle.attributes('aria-checked')).toBe('true')
+    await autoRedirectToggle.trigger('click')
+    await flushPromises()
+
+    expect(apiMock).toHaveBeenCalledWith(
+      '/api/v1/ereader-portal/settings',
+      expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ autoRedirect: false }) }),
+    )
+    expect(autoRedirectToggle.attributes('aria-checked')).toBe('false')
 
     const revokeButton = wrapper.findAll('button').find((btn) => btn.text().includes('Revoke'))
     expect(revokeButton).toBeTruthy()

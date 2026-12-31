@@ -31,6 +31,8 @@ import {
 } from './common/utils/bootstrap.utils';
 import { applyStaticCacheHeaders } from './common/utils/static-cache.utils';
 import { demoCacheControl } from './common/utils/public-demo';
+import { registerEreaderAutoRedirectHook } from './modules/ereader/ereader-redirect.hook';
+import { EreaderSettingsService } from './modules/ereader/ereader-settings.service';
 
 const MAX_COVER_BYTES = 20 * 1024 * 1024;
 
@@ -86,8 +88,15 @@ async function bootstrap() {
   app.useWebSocketAdapter(new IoAdapter(app));
 
   app.setGlobalPrefix('api/v1', {
-    exclude: ['api/kobo/:deviceToken/{*path}', 'api/v3/{*path}', 'api/UserStorage/{*path}', 'ereader', 'ereader/{*path}'],
+    exclude: ['api/kobo/:deviceToken/{*path}', 'api/v3/{*path}', 'api/UserStorage/{*path}', 'ereader', 'ereader/{*path}', 'kindle'],
   });
+
+  try {
+    const ereaderSettings = app.get(EreaderSettingsService, { strict: false });
+    registerEreaderAutoRedirectHook(standardFastify, ereaderSettings);
+  } catch {
+    // Omitted in isolated bootstrap tests that mock AppModule.
+  }
 
   app.useGlobalPipes(
     new ValidationPipe({
@@ -126,7 +135,7 @@ async function bootstrap() {
     const adapterAny = adapter as any;
     adapterAny.setNotFoundHandler = (nestHandler: (req: unknown, res: unknown) => void) => {
       fastify.setNotFoundHandler(async (request, reply) => {
-        if (request.url.startsWith('/api') || request.url === '/ereader' || request.url.startsWith('/ereader/')) {
+        if (request.url.startsWith('/api') || request.url === '/ereader' || request.url.startsWith('/ereader/') || request.url === '/kindle') {
           return nestHandler(request, reply);
         }
         if (!shouldServeSpaFallback(request.url)) {

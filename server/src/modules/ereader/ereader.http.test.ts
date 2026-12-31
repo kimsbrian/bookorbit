@@ -25,6 +25,7 @@ import { EreaderAuthService } from './ereader-auth.service';
 import { EreaderPortalController } from './ereader-portal.controller';
 import { EreaderRepository } from './ereader.repository';
 import { EreaderSettingsService } from './ereader-settings.service';
+import { EreaderShortcutController } from './ereader-shortcut.controller';
 
 function makeActor(overrides: Partial<RequestUser> = {}): RequestUser {
   return {
@@ -211,7 +212,7 @@ describe('E-Reader Portal HTTP integration', () => {
           throttlers: [{ name: 'default', ttl: 60_000, limit: 120 }],
         }),
       ],
-      controllers: [EreaderPortalController, EreaderApiController],
+      controllers: [EreaderPortalController, EreaderShortcutController, EreaderApiController],
       providers: [
         EreaderAuthService,
         { provide: EreaderRepository, useValue: repoMock },
@@ -271,7 +272,7 @@ describe('E-Reader Portal HTTP integration', () => {
     }).compile();
 
     app = moduleRef.createNestApplication<NestFastifyApplication>(new FastifyAdapter());
-    app.setGlobalPrefix('api/v1', { exclude: ['ereader', 'ereader/{*path}'] });
+    app.setGlobalPrefix('api/v1', { exclude: ['ereader', 'ereader/{*path}', 'kindle'] });
     app.useGlobalPipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true, transform: true }));
     app.useGlobalFilters(new GlobalExceptionFilter());
     await app.register(fastifyCookie as never);
@@ -289,6 +290,13 @@ describe('E-Reader Portal HTTP integration', () => {
     sessionDays = 90;
     pairings.length = 0;
     devices.length = 0;
+  });
+
+  it('redirects /kindle shortcut to /ereader', async () => {
+    const res = await app.inject({ method: 'GET', url: '/kindle' });
+    expect(res.statusCode).toBe(302);
+    expect(res.headers.location).toBe('/ereader');
+    expect(res.headers['cache-control']).toContain('no-store');
   });
 
   it('returns 403 monochrome HTML with strict CSP when portal is disabled', async () => {

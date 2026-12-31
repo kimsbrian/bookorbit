@@ -36,6 +36,7 @@ export class EreaderSettingsService {
       const map = new Map(rows.map((row) => [row.key, row.value]));
       return {
         enabled: map.get(APP_SETTING_KEYS.EREADER_ENABLED) === 'true',
+        autoRedirect: map.get(APP_SETTING_KEYS.EREADER_AUTO_REDIRECT) !== 'false',
         sessionDays: parseSessionDays(map.get(APP_SETTING_KEYS.EREADER_SESSION_DAYS)),
       };
     });
@@ -43,6 +44,7 @@ export class EreaderSettingsService {
     const baseUrl = this.app.appUrl.replace(/\/+$/, '');
     return {
       enabled: stored.enabled,
+      autoRedirect: stored.autoRedirect,
       sessionDays: stored.sessionDays,
       portalUrl: `${baseUrl}/ereader`,
       pairUrl: `${baseUrl}/pair`,
@@ -57,6 +59,9 @@ export class EreaderSettingsService {
     const updates: Array<{ key: string; value: string }> = [];
     if (patch.enabled !== undefined) {
       updates.push({ key: APP_SETTING_KEYS.EREADER_ENABLED, value: String(patch.enabled) });
+    }
+    if (patch.autoRedirect !== undefined) {
+      updates.push({ key: APP_SETTING_KEYS.EREADER_AUTO_REDIRECT, value: String(patch.autoRedirect) });
     }
     if (patch.sessionDays !== undefined) {
       updates.push({ key: APP_SETTING_KEYS.EREADER_SESSION_DAYS, value: String(patch.sessionDays) });

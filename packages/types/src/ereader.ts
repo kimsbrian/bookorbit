@@ -4,6 +4,7 @@ export const DEFAULT_EREADER_SESSION_DAYS: EreaderSessionDays = 90;
 
 export interface EreaderSettings {
   enabled: boolean;
+  autoRedirect: boolean;
   sessionDays: EreaderSessionDays;
   portalUrl: string;
   pairUrl: string;
@@ -11,6 +12,7 @@ export interface EreaderSettings {
 
 export interface UpdateEreaderSettingsRequest {
   enabled?: boolean;
+  autoRedirect?: boolean;
   sessionDays?: EreaderSessionDays;
 }
 

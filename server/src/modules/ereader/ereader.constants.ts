@@ -97,3 +97,26 @@ export function resolveDefaultDeviceName(userAgentHint: string | null | undefine
   const hint = userAgentHint?.trim();
   return hint && hint.length > 0 ? hint.slice(0, 100) : 'My E-Reader';
 }
+
+export const EREADER_FULL_SITE_COOKIE_NAME = 'bookorbit_ereader_full';
+
+const EREADER_UA_PATTERNS: readonly RegExp[] = [
+  /\bkobo\b/i,
+  /\bkindle\b/i,
+  /\blinux\s+armv7l\s+like\s+android\b/i,
+  /\bpocketbook\b/i,
+  /\btolino\b/i,
+  /\be-?ink\b/i,
+];
+
+/**
+ * Convenience-only matcher for dedicated e-ink browsers (never used for security decisions).
+ * Excludes Amazon Fire tablets (Silk/) unless an explicit Kindle e-ink token is also present.
+ */
+export function isEreaderBrowserUserAgent(userAgent: string | undefined): boolean {
+  if (!userAgent) return false;
+  if (/\bsilk\//i.test(userAgent) && !/\bkindle\/\d/i.test(userAgent)) {
+    return false;
+  }
+  return EREADER_UA_PATTERNS.some((pattern) => pattern.test(userAgent));
+}

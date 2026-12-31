@@ -7,6 +7,10 @@ export class UpdateEreaderSettingsDto {
   enabled?: boolean;
 
   @IsOptional()
+  @IsBoolean()
+  autoRedirect?: boolean;
+
+  @IsOptional()
   @IsIn(EREADER_SESSION_DAYS_OPTIONS)
   sessionDays?: EreaderSessionDays;
 }

@@ -11,10 +11,11 @@ import { EreaderCleanupJob } from './ereader-cleanup.job';
 import { EreaderPortalController } from './ereader-portal.controller';
 import { EreaderRepository } from './ereader.repository';
 import { EreaderSettingsService } from './ereader-settings.service';
+import { EreaderShortcutController } from './ereader-shortcut.controller';
 
 @Module({
   imports: [AppSettingsModule, AuditModule, BookModule, OpdsModule, ScannerModule],
-  controllers: [EreaderPortalController, EreaderApiController],
+  controllers: [EreaderPortalController, EreaderShortcutController, EreaderApiController],
   providers: [EreaderRepository, EreaderSettingsService, EreaderAuthService, EreaderCleanupJob],
   exports: [EreaderSettingsService, EreaderAuthService],
 })

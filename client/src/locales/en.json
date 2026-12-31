@@ -5518,7 +5518,11 @@
     },
     "ereader": {
       "enableTitle": "Enable Lightweight E-Reader Portal",
-      "enableDescription": "Serve a fast, JavaScript-free browser catalog at /ereader designed for older Kindle and Kobo e-ink browsers.",
+      "enableDescription": "Serve a fast, JavaScript-free browser catalog at /ereader (also reachable at /kindle) designed for older Kindle and Kobo e-ink browsers.",
+      "autoRedirectTitle": "Auto-redirect Kindle & Kobo browsers",
+      "autoRedirectDescription": "Automatically send Kindle, Kobo, and other e-ink browsers from the main site URL to /ereader. Add ?full=1 to open the full web app instead.",
+      "autoRedirectEnabledToast": "Automatic e-reader redirect enabled.",
+      "autoRedirectDisabledToast": "Automatic e-reader redirect disabled.",
       "sessionDaysTitle": "Device session length",
       "sessionDaysDescription": "How long a paired e-reader stays signed in before it needs to be paired again.",
       "daysOption": "{days} days",

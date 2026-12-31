@@ -75,6 +75,28 @@ async function handleToggleEnabled(nextEnabled: boolean) {
   }
 }
 
+async function handleToggleAutoRedirect(nextAutoRedirect: boolean) {
+  if (!canManageSettings.value || savingSettings.value) return
+  savingSettings.value = true
+  try {
+    const res = await api('/api/v1/ereader-portal/settings', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ autoRedirect: nextAutoRedirect }),
+    })
+    if (!res.ok) {
+      toast.error(t('settings.ereader.updateFailed'))
+      return
+    }
+    settings.value = await res.json()
+    toast.success(nextAutoRedirect ? t('settings.ereader.autoRedirectEnabledToast') : t('settings.ereader.autoRedirectDisabledToast'))
+  } catch {
+    toast.error(t('settings.ereader.updateFailed'))
+  } finally {
+    savingSettings.value = false
+  }
+}
+
 async function handleSessionDaysChange(event: Event) {
   if (!canManageSettings.value || savingSettings.value) return
   const target = event.target as HTMLSelectElement
@@ -183,6 +205,20 @@ function formatShortDate(iso: string | null): string {
         </div>
 
         <div v-if="settings.enabled" class="settings-subgroup">
+          <div class="settings-row">
+            <div class="min-w-0">
+              <p class="settings-label">{{ t('settings.ereader.autoRedirectTitle') }}</p>
+              <p class="settings-hint settings-prose">{{ t('settings.ereader.autoRedirectDescription') }}</p>
+            </div>
+            <ToggleSwitch
+              :model-value="settings.autoRedirect"
+              :disabled="savingSettings"
+              class="self-start md:self-auto"
+              data-testid="ereader-auto-redirect-toggle"
+              @update:model-value="handleToggleAutoRedirect"
+            />
+          </div>
+
           <div class="settings-row">
             <div class="min-w-0">
               <label for="ereader-session-days" class="settings-label">{{ t('settings.ereader.sessionDaysTitle') }}</label>

@@ -291,15 +291,17 @@ Provide a fast, server-rendered, JavaScript-free browser portal at `/ereader` de
 6. Every `/ereader` request re-validates active device status and re-loads the owning user via `AuthService.findActingUser()`, immediately denying access when a device is revoked or a user is disabled, and enforcing user library scope and content filters via `OpdsBookService`.
 7. Audio-only books and audio files are excluded from `/ereader` browse and download routes; read-along EPUBs default to `audioless_epub` delivery via `DeliverySelectionService`.
 8. Shared accounts and `DemoRestricted` accounts cannot approve device pairings. Non-owners without `Permission.ManageUsers` cannot list other users' devices or revoke another user's device.
+9. Convenience routing only (never security decisions): `GET /kindle` redirects to `/ereader`; when `ereader_enabled` and `ereader_auto_redirect` are both on, top-level HTML requests to `/` or `/login` from dedicated e-ink UAs (Kobo, Kindle excluding Fire Silk, PocketBook, tolino) redirect `302` to `/ereader` with `Vary: User-Agent`, `Cache-Control: no-store`, and a `/?full=1` opt-out; `client/index.html` includes a `<noscript>` and CSP-safe `<script nomodule src="/legacy-ereader.js">` fallback invisible to modern browsers.
 
 **Touchpoints:**
 
 - `packages/types/src/ereader.ts`, `packages/types/src/index.ts`
-- `server/src/common/constants/app-settings.constants.ts` (`EREADER_ENABLED`, `EREADER_SESSION_DAYS`, `EREADER_MANAGED_SETTING_KEYS`)
+- `server/src/common/constants/app-settings.constants.ts` (`EREADER_ENABLED`, `EREADER_AUTO_REDIRECT`, `EREADER_SESSION_DAYS`, `EREADER_MANAGED_SETTING_KEYS`)
 - `server/src/modules/app-settings/app-settings.repository.ts`, `server/src/modules/app-settings/app-settings.service.ts`
 - `server/src/db/schema/ereader.ts`, `server/src/db/schema/index.ts`, `server/src/db/migrations/0198_add_ereader_portal.sql`, `server/src/db/migrations/meta/_journal.json`
-- `server/src/modules/ereader/` (`ereader.module.ts`, `ereader.constants.ts`, `ereader.repository.ts`, `ereader-settings.service.ts`, `ereader-auth.service.ts`, `ereader-html.renderer.ts`, `ereader-portal.controller.ts`, `ereader-api.controller.ts`, `ereader-cleanup.job.ts`, `dto/`)
+- `server/src/modules/ereader/` (`ereader.module.ts`, `ereader.constants.ts`, `ereader.repository.ts`, `ereader-settings.service.ts`, `ereader-auth.service.ts`, `ereader-html.renderer.ts`, `ereader-portal.controller.ts`, `ereader-shortcut.controller.ts`, `ereader-redirect.hook.ts`, `ereader-api.controller.ts`, `ereader-cleanup.job.ts`, `dto/`)
 - `server/src/app.module.ts`, `server/src/main.ts`, `server/src/common/logger.config.ts`
+- `client/index.html`, `client/public/legacy-ereader.js`
 - `client/src/features/ereader/PairEreaderPage.vue`, `client/src/features/ereader/components/EreaderPairCard.vue`
 - `client/src/features/settings/EreaderSettings.vue`
 - `client/src/features/settings/lib/settings-nav.ts`, `client/src/router/index.ts`, `client/src/locales/en.json`
@@ -313,7 +315,8 @@ Provide a fast, server-rendered, JavaScript-free browser portal at `/ereader` de
 
 - `server/src/modules/ereader/ereader-auth.service.test.ts`
 - `server/src/modules/ereader/ereader-html.renderer.test.ts`
-- `server/src/modules/ereader/ereader.http.test.ts` (HTTP-level Fastify + `ThrottlerGuard` + `GlobalExceptionFilter` + cookie/CSRF/API isolation integration)
+- `server/src/modules/ereader/ereader-redirect.hook.test.ts`
+- `server/src/modules/ereader/ereader.http.test.ts` (HTTP-level Fastify + `ThrottlerGuard` + `GlobalExceptionFilter` + `/kindle` shortcut + cookie/CSRF/API isolation integration)
 - `server/test/ereader.e2e-spec.ts` (PostgreSQL 18 migration, 10-way concurrent atomic redemption, 100-code advisory-lock cap, cleanup, and user cascade delete)
 - `client/src/features/settings/__tests__/EreaderSettings.spec.ts`
 - `client/src/features/ereader/__tests__/PairEreaderPage.spec.ts`
